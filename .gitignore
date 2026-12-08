@@ -1,0 +1,4 @@
+.token
+*.bak
+.DS_Store
+Thumbs.db

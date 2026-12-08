@@ -1,0 +1,63 @@
+## Interface: 16001
+## Title: <placeholder>
+## AddonCompartmentFunc: Placeholder_OnAddonCompartmentClick
+## IconTexture: Interface\AddOns\Placeholder\Media\Logo\Unfilled-Framed-64.tga
+## Notes: Guild addon sync core. Shares each member's own character card between guild members who have the addon.
+## Version: 0.11.5
+## SavedVariables: PlaceholderDB
+
+Startup.lua
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\ChatThrottleLib\ChatThrottleLib.lua
+Libs\AceComm-3.0\AceComm-3.0.lua
+Libs\AceSerializer-3.0\AceSerializer-3.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+Errors.lua
+Identity.lua
+Access.lua
+Protocol.lua
+Sync.lua
+Window.lua
+Theme.lua
+FontCoverage.lua
+Text.lua
+Widgets.lua
+Layout.lua
+Model.lua
+Toast.lua
+Shell.lua
+Pages.lua
+Professions.lua
+BankState.lua
+Bank.lua
+BankLedger.lua
+Points.lua
+PointsGuide.lua
+PointsSettings.lua
+RecipeItems.lua
+ProfessionView.lua
+ProfessionPage.lua
+BankView.lua
+BankPage.lua
+Officers.lua
+OfficersWidgets.lua
+OfficersPage.lua
+MemberPoints.lua
+BankVault.lua
+RewardsPage.lua
+MemberPointsExtras.lua
+Stores.lua
+CraftingOrders.lua
+CraftingRuntime.lua
+CraftingView.lua
+CalendarTime.lua
+Calendar.lua
+CalendarSignups.lua
+CalendarSignupView.lua
+CalendarPage.lua
+PlaceholderInbox.lua
+BridgeExport.lua
+Bridge.lua
+Core.lua
