@@ -3,7 +3,7 @@ local addonName, ns = ...
 local CreateFrame=ns.Errors.CreateFrame
 local C_Timer=ns.Errors.Timer
 
-local ADDON_VERSION = "0.11.8"
+local ADDON_VERSION = "0.11.10"
 ns.VERSION = ADDON_VERSION
 local AceComm = LibStub("AceComm-3.0")
 
@@ -174,6 +174,7 @@ local sync = ns.SyncModule.New(identityEnv({
   addonVersion = ADDON_VERSION,
   db = db,
   canUse = live,
+  onLink = function(sender, body) if ns.BridgeClient then ns.BridgeClient.Relay(sender, body) end end,
   beforePointsChange = function()ns.Stores.Backup(db,GetServerTime(),ADDON_VERSION)end,
   now = function() return GetServerTime() end,
   after = function(seconds, fn) after(seconds, fn) end,
@@ -675,6 +676,25 @@ if guild and calendar and ns.Bridge and ns.BridgeExport then
   end,
   bankReady=function()return sync.datasets.points.ready and sync.datasets.banklog.ready and not ledger.Busy()end,
   live=live,now=GetServerTime,
+  send=function(code,at)sync.SendLink(code,at)end,
+  -- The companion rewrites PlaceholderInbox.lua. The shipped stub is {actions={}}; only a
+  -- file with capabilities or queued actions proves this PC runs it.
+  companion=function()
+   local inbox=PlaceholderInbox
+   return type(inbox)=="table" and (type(inbox.capabilities)=="table" or type(inbox.actions)=="table" and #inbox.actions>0)
+  end,
+  rosterRow=function(key)local _,_,row=ns.Identity.Snapshot().Resolve(key,false)return row end,
+  noticed=function(name)
+   -- Printed once per relayed claim, by the companion PC (or an officer when the file cannot tell).
+   local known=type(PlaceholderInbox)=="table" and (type(PlaceholderInbox.capabilities)=="table" or type(PlaceholderInbox.actions)=="table" and #PlaceholderInbox.actions>0)
+   if not known and not (ns.Officers and ns.Officers.PointsEntitled and ns.Officers.PointsEntitled())then return end
+   local tries=0
+   local function say()
+    if InCombatLockdown()then tries=tries+1;if tries<12 then after(10,say)end return end
+    print("<placeholder> "..name.." is waiting to link: /reload sends it.")
+   end
+   say()
+  end,
   identity=function()
    local fresh=ns.Identity.Snapshot()
    if not fresh.own or fresh.own.key~=me then fresh.own=nil
@@ -717,6 +737,12 @@ if guild and calendar and ns.Bridge and ns.BridgeExport then
   if saveBridge and epoch==generation and live()and not InCombatLockdown()then ns.Errors.Call("bridge:export",saveBridge)end
  end
  after(10,function()ns.Errors.Call("bridge:prime",bridge.Prime)end)
+ -- Once per login or reload, and only when this player has a claim of their own.
+ local function resend(again)
+  local ok,sent=ns.Errors.Call("bridge:resend",bridge.Resend)
+  if ok and sent==false and again then after(20,function()resend(false)end)end
+ end
+ after(12,function()resend(true)end)
 end
 local function runInbox()
  if not bridge or not live()or type(PlaceholderInbox)~="table"or type(PlaceholderInbox.actions)~="table"then return end

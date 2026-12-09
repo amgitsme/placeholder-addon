@@ -8,7 +8,7 @@ ns.Protocol = Protocol
 local Serializer = LibStub("AceSerializer-3.0")
 
 Protocol.MAJOR = 3
-Protocol.TYPES = { HELLO = true, NEED = true, DATA = true }
+Protocol.TYPES = { HELLO = true, NEED = true, DATA = true, LINK = true }
 
 -- Encoded message = one codec character, then the body. "P" (plain) is the AceSerializer
 -- string as is. Encode always writes "P". Any other codec character decodes to nil with the

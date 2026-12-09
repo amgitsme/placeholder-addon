@@ -355,6 +355,14 @@ function Sync.New(env)
     })
   end
 
+  -- A web link code, once, over the same prefix. Only the code and its time travel;
+  -- the receiver learns who sent it from the message sender, never from the body.
+  function S.SendLink(code, at)
+    S.Enqueue("GUILD", nil, "LINK:" .. tostring(code), {
+      v = PROTOCOL, t = "LINK", s = S.me, p = { code = code, at = at },
+    })
+  end
+
   function S.ScheduleHello()
     if S.helloArmed then return end
     S.helloArmed = true
@@ -475,6 +483,7 @@ function Sync.New(env)
     if msg.t == "HELLO" then S.OnHello(msg, sender)
     elseif msg.t == "NEED" then S.OnNeed(msg, sender, distribution)
     elseif msg.t == "DATA" then S.OnData(msg, sender, distribution)
+    elseif msg.t == "LINK" and env.onLink then env.onLink(sender, msg.p)
     end
   end
 

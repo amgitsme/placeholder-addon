@@ -321,15 +321,30 @@ function UI.OpenMember(member)
  ns.Layout.DrawerContent(f)
  W.Animate(f,"drawer",S.drawerW,S.zero)
 end
--- One event-loop redraw for a burst of data/transport notifications. Hidden or blocked
--- invalidations need no timer; Open / PLAYER_REGEN_ENABLED refresh from current records.
+-- Change notices (data, transport) redraw an open window at most once per
+-- T.motion.noticeRefresh, with one trailing redraw so the last change shows.
+-- Typing in one of the window's fields keeps the short event-loop delay. Hidden
+-- or blocked notices need no timer; Open / PLAYER_REGEN_ENABLED redraw from
+-- current records, and hiding the window drops the pending redraw.
 UI.revision=S.zero
+local function typing()
+ local focus=type(GetCurrentKeyBoardFocus)=="function"and GetCurrentKeyBoardFocus()
+ while type(focus)=="table"do
+  if focus==UI.frame then return true end
+  focus=type(focus.GetParent)=="function"and focus:GetParent()
+ end
+ return false
+end
 function UI.RequestRefresh()
  -- Every data or transport change notice arrives here: it is the data revision.
  UI.revision=UI.revision+1
- if UI.refreshPending or not UI.frame or not UI.frame:IsShown() or W.Blocked() then return end
- local pending={};UI.refreshPending=pending
- C_Timer.After(T.motion.profRefresh,function()
+ if not UI.frame or not UI.frame:IsShown() or W.Blocked() then return end
+ local wait=T.motion.profRefresh
+ -- UI.playerRefresh: the player caused this request (leaving a field); no notice pace.
+ if not typing()and not UI.playerRefresh and UI.refreshedAt then wait=math.max(wait,UI.refreshedAt+T.motion.noticeRefresh-GetTime())end
+ if UI.refreshPending and UI.refreshPending.at<=GetTime()+wait then return end
+ local pending={at=GetTime()+wait};UI.refreshPending=pending
+ C_Timer.After(wait,function()
   if UI.refreshPending~=pending then return end
   UI.refreshPending=nil
   if not W.Blocked() then UI.Refresh() end
@@ -339,7 +354,7 @@ end
 -- the data revision moved since the page last drew it.
 function UI.Refresh(unchanged)
  if not UI.frame or not UI.frame:IsShown() then return end
- UI.refreshPending=nil
+ UI.refreshPending=nil;UI.refreshedAt=GetTime()
  ns.Startup.Optional("Officers","SyncPage")
  local host=UI.active and UI.built[UI.active]
  local same=unchanged==true and host and not host.released and not host.pageFailed and host.drawnRevision==UI.revision
@@ -473,7 +488,7 @@ function UI.Build()
  f:SetClampedToScreen(true);f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag("LeftButton")
  local p=UI.db.position;if p then f:SetPoint(p.point,UIParent,p.relative,p.x,p.y) else f:SetPoint("CENTER") end
  f:SetScript("OnDragStart",function() if f.phAnimation then f.phAnimation:Stop() end;f:StartMoving() end);f:SetScript("OnDragStop",function() f:StopMovingOrSizing();UI.SavePosition() end)
- f:SetScript("OnHide",function() W.StopAnimations();UI.CloseGuide();UI.RetirePages(nil);UI.query="";if UI.searchBox then UI.searchBox:SetText("");UI.searchBox:ClearFocus() end;UI.Release() end)
+ f:SetScript("OnHide",function() UI.refreshPending=nil;UI.refreshedAt=nil;W.StopAnimations();UI.CloseGuide();UI.RetirePages(nil);UI.query="";if UI.searchBox then UI.searchBox:SetText("");UI.searchBox:ClearFocus() end;UI.Release() end)
  f:EnableKeyboard(true);f:SetPropagateKeyboardInput(true)
  f:SetScript("OnKeyDown",function(_,key) if key=="ESCAPE" and not (UI.searchBox and UI.searchBox:HasFocus()) then f:SetPropagateKeyboardInput(false);UI.SearchKey(key) else f:SetPropagateKeyboardInput(true) end end)
  -- Deliberately use our Escape handler: UISpecialFrames would close before search can clear.

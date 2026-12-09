@@ -4,6 +4,7 @@ local B = {}
 ns.Bridge = B
 local copy = ns.Stores.Copy
 local exportSessions = {}
+local CLAIM_SECONDS = 86400
 
 local function trim(s) return type(s) == "string" and s:match("^%s*(.-)%s*$") or "" end
 local function id(s)
@@ -323,7 +324,7 @@ function B.New(saved, env)
  local function pendingClaim(guid, now)
   if not id(guid) then return end
   for _, claim in ipairs(saved.claims) do
-   if claim.guid == guid and claim.at+900 >= now then return claim end
+   if claim.guid == guid and claim.at+CLAIM_SECONDS >= now then return claim end
   end
  end
  local function exportIdentity()
@@ -365,12 +366,67 @@ function B.New(saved, env)
   if not own then return "Wait for your guild roster and try the link code again." end
   local now, claims = env.now(), {}
   for _, claim in ipairs(saved.claims) do
-   if claim.at+900 >= now and claim.guid ~= own.guid then claims[#claims+1] = claim end
+   if claim.at+CLAIM_SECONDS >= now and claim.guid ~= own.guid then claims[#claims+1] = claim end
   end
   if #claims >= 500 then return "Too many pending link codes. Wait for an earlier code to expire." end
   claims[#claims+1] = { code = code, guid = own.guid, name = own.key, fullName = own.fullName, rankIndex = own.rank, at = now }
   saved.claims = claims
-  return "Link code sent on your next /reload or logout. The web page updates after the companion syncs."
+  if env.send then env.send(code, now) end
+  return "Link code sent to the guild. It reaches the website the next time "..
+   (env.companion and env.companion() and "you reload or log out." or "the guild's website uploader reloads or logs out.")
+ end
+
+ -- A claim relayed by a guild member. Who the claimant is comes from the message
+ -- sender's own roster row; only the code and its time come from the body.
+ local RELAYED = 50
+ local function relayedClaims(now, own)
+  local list = {}
+  for _, claim in ipairs(saved.claims) do
+   if claim.guid ~= own and claim.at+CLAIM_SECONDS >= now then list[#list+1] = claim end
+  end
+  return list
+ end
+ function service.Relay(sender, body)
+  if type(body) ~= "table" or type(sender) ~= "string" then return end
+  local code, at = body.code, body.at
+  if type(code) ~= "string" or #code ~= 8 or code:find("[^23456789ABCDEFGHJKLMNPQRSTUVWXYZ]") then return end
+  local now = env.now()
+  if type(at) ~= "number" or at ~= at or at+CLAIM_SECONDS < now or at > now+300 then return end
+  local row = env.rosterRow and env.rosterRow(sender)
+  if not row or not id(row.guid) or not row.key or not text(row.fullName, 120) or
+     (row.rank ~= 0 and not integer(row.rank, 9)) then return end
+  local own = type(UnitGUID) == "function" and UnitGUID("player")
+  if row.guid == own then return end
+  for _, claim in ipairs(saved.claims) do
+   if claim.code == code and claim.at+CLAIM_SECONDS >= now then return end
+  end
+  local kept = {}
+  for _, claim in ipairs(relayedClaims(now, own)) do
+   if claim.guid ~= row.guid then kept[#kept+1] = claim end
+  end
+  table.sort(kept, function(a, b) return a.at < b.at end)
+  while #kept >= RELAYED do table.remove(kept, 1) end
+  local claims = {}
+  for _, claim in ipairs(saved.claims) do
+   if claim.guid == own and claim.at+CLAIM_SECONDS >= now then claims[#claims+1] = claim end
+  end
+  for _, claim in ipairs(kept) do claims[#claims+1] = claim end
+  claims[#claims+1] = { code = code, guid = row.guid, name = row.key, fullName = row.fullName, rankIndex = row.rank, at = at }
+  saved.claims = claims
+  if env.noticed then env.noticed(row.key) end
+  return true
+ end
+
+ -- Once per login or reload: send this player's own claims that are under a day old.
+ function service.Resend()
+  if #saved.claims == 0 or not env.send then return end
+  local own = actor()
+  if not own then return false end
+  local now = env.now()
+  for _, claim in ipairs(saved.claims) do
+   if claim.guid == own.guid and claim.at+CLAIM_SECONDS >= now then env.send(claim.code, claim.at) end
+  end
+  return true
  end
 
  function service.ClaimText()
@@ -460,7 +516,7 @@ function B.New(saved, env)
   local export = { version = 1, snapshot = snapshot, links = {}, results = {} }
   local now = env.now()
   for _, claim in ipairs(saved.claims) do
-   if claim.at+900 >= now then
+   if claim.at+CLAIM_SECONDS >= now then
     export.links[#export.links+1] = ns.BridgeExport.Fields(claim, "code guid name rankIndex")
    end
   end

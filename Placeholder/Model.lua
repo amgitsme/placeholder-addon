@@ -116,7 +116,8 @@ function M.Changed(records,defer)
  end
  for name in pairs(M.previous) do if not records[name] then M.previous[name]=nil end end
  table.sort(M.feed,function(a,b) return a.at>b.at end)
- if ns.UI then if defer then ns.UI.RequestRefresh() else ns.UI.Refresh() end end
+ -- A card record is a change notice like any other: the shell paces the redraw.
+ if ns.UI then ns.UI.RequestRefresh() end
 end
 function M.Roster(rows)
  local online={}

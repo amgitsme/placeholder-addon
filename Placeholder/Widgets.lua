@@ -123,7 +123,8 @@ function W.EditField(e)
   -- Resume on the next client frame, after this Escape has finished dispatching.
   ns.Errors.Timer.After(S.zero,function()
    if ns.UI and ns.UI.frame and not W.FocusedField()then ns.UI.frame:EnableKeyboard(true);ns.UI.frame:SetPropagateKeyboardInput(true)end
-   if self.flushEdit then self.flushEdit()end
+   -- Leaving a field is player-caused: its redraw skips the change-notice pace.
+   if self.flushEdit then ns.UI.playerRefresh=true;local ok,err=pcall(self.flushEdit);ns.UI.playerRefresh=nil;if not ok then error(err,S.zero)end end
   end)
  end)
  e:SetScript("OnEscapePressed",function(self)self:ClearFocus()end)

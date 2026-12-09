@@ -215,7 +215,7 @@ T.crafting = {
 
 T.contrast = { minimum=4.5,channelMax=255,inkStep=.05, markLayer=2 }
 T.motion = { guidePoll=.1,guideConfirm=5, pointsCount=.3,pointsTick=.03,pointsNotice=30,hover=.12,page=.18,drawer=.25,pulse=1.6,toast=4,toastGap=20,toastQueue=3,rise=8,pageSlide=12,
- profRefresh=.05,
+ profRefresh=.05,noticeRefresh=2,
  cursorOn=1,cursorOff=.5,
  hoverEase="OUT",pageEase="OUT",drawerEase="OUT",pulseEase="IN_OUT" }
 T.media = { white="Interface\\Buttons\\WHITE8X8", rounded="Interface\\AddOns\\Placeholder\\Media\\Rounded-%d.tga",body="Interface\\AddOns\\Placeholder\\Media\\Body-%d.tga",ring="Interface\\AddOns\\Placeholder\\Media\\Ring-%d.tga",shadow="Interface\\AddOns\\Placeholder\\Media\\Shadow.tga",circle="Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",classes="Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES" }
