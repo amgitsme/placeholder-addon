@@ -31,7 +31,7 @@ function UI.PageCall(page,kind,host)
  elseif kind~="build"and host.released then UI.Held(host)end
  local previous=UI.pageHost;UI.pageHost=host
  local ok=ns.Errors.Call("page:"..page.id..":"..kind,page[kind],host)
- if kind=="refresh"then host.drawnRevision=ok and UI.revision or nil end
+ if kind=="refresh"then host.drawnRevision=ok and UI.revision or nil;host.drawnAt=GetTime()end
  if ok and kind=="refresh"and page.layout and not W.Blocked()then ok=ns.Errors.Call("page:"..page.id..":layout",page.layout,host)end
  UI.pageHost=previous
  if not ok or host.pageFailed then ns.Errors.Call("page:error-state",UI.PageError,host);return false end
@@ -193,7 +193,7 @@ end
 local function releaseSoon()
  if UI.releasePending or not UI.frame or UI.frame:IsShown()then return end
  UI.releasePending=true
- C_Timer.After(S.zero,UI.Release)
+ C_Timer.After(S.zero,function()if ns.Errors.measuring then ns.Errors.Label("timer window release")end;UI.Release()end)
 end
 function UI.Held(frame,field)
  local root=frame
@@ -232,6 +232,8 @@ function UI.SelectPage(id)
  local page=UI.pages[id];if not page or page.entitled and not page.entitled()then return false end
  if (id=="professions" or id=="bank" or id=="officers" or id=="calendar") and (W.Blocked() or not UI.frame or not UI.frame:IsShown()) then return false end
  local previous=UI.active
+ -- A page that opens and needs points data pays for the pending rebuild now.
+ if ns.PointsClient and ns.PointsClient.Flush then ns.PointsClient.Flush()end
  if UI.guide then UI.CloseGuide()end
  if UI.query~=""then UI.searchBox:SetText("");UI.searchBox:ClearFocus();UI.Search("")end
  if not UI.built[id] then
@@ -335,20 +337,43 @@ local function typing()
  end
  return false
 end
-function UI.RequestRefresh()
- -- Every data or transport change notice arrives here: it is the data revision.
- UI.revision=UI.revision+1
+-- header: only the shell header is out of date; the page is not drawn again.
+local function schedule(header)
  if not UI.frame or not UI.frame:IsShown() or W.Blocked() then return end
  local wait=T.motion.profRefresh
  -- UI.playerRefresh: the player caused this request (leaving a field); no notice pace.
  if not typing()and not UI.playerRefresh and UI.refreshedAt then wait=math.max(wait,UI.refreshedAt+T.motion.noticeRefresh-GetTime())end
- if UI.refreshPending and UI.refreshPending.at<=GetTime()+wait then return end
- local pending={at=GetTime()+wait};UI.refreshPending=pending
+ local held=UI.refreshPending
+ if held and held.at<=GetTime()+wait then if not header then held.header=nil end return end
+ if held and not held.header then header=nil end
+ local pending={at=GetTime()+wait,header=header};UI.refreshPending=pending
  C_Timer.After(wait,function()
+  if ns.Errors.measuring then ns.Errors.Label("timer window redraw")end
   if UI.refreshPending~=pending then return end
   UI.refreshPending=nil
-  if not W.Blocked() then UI.Refresh() end
+  -- UI.paced marks this frame's draw as a notice redraw: a page may keep what it computed.
+  if not W.Blocked() then UI.paced=GetTime();UI.Refresh(pending.header);UI.paced=nil end
  end)
+end
+function UI.RequestRefresh()
+ -- Every data change notice arrives here: it is the data revision.
+ UI.revision=UI.revision+1
+ schedule()
+end
+-- Transport traffic (a message received or sent). What it changes in a record
+-- arrives through RequestRefresh from that record's owner; what is left is the
+-- refused-update count (Officers), the header's sync state, and relative times
+-- on an open page, which are brought up to date once a minute.
+function UI.Notice()
+ local sync=ns.Sync
+ local refused=sync.counters.refused
+ if refused~=UI.noticedRefused then UI.noticedRefused=refused;return UI.RequestRefresh()end
+ if not UI.frame or not UI.frame:IsShown() or W.Blocked() then return end
+ local host=UI.active and UI.built[UI.active]
+ if host and host.drawnAt and GetTime()-host.drawnAt>=S.bankMinute then host.drawnAt=GetTime();return UI.RequestRefresh()end
+ local status=sync.Status()
+ local age=status.lastSync and ns.Model.SyncRelative(math.max(S.zero,GetServerTime()-status.lastSync))
+ if age~=UI.shownAge or (status.queued>S.zero)~=UI.shownQueued or status.locked~=UI.shownLocked then schedule(true)end
 end
 -- unchanged: the caller only repeats a draw. The page is drawn again only when
 -- the data revision moved since the page last drew it.
@@ -362,6 +387,8 @@ function UI.Refresh(unchanged)
  if UI.drawer and UI.drawer:IsShown() and UI.drawer.member and ns.ProfessionView and UI.drawer.bankMode~="Bank" and not W.Blocked() then ns.ProfessionView.Drawer(UI.drawer,UI.drawer.member) end
  if UI.drawer and UI.drawer:IsShown() and UI.drawer.member and ns.BankView and not W.Blocked() then ns.BankView.Drawer(UI.drawer,UI.drawer.member) end
  local all=ns.Model.All();local online=ns.Model.All({online=true});local status=ns.Sync.Status()
+ UI.shownAge=status.lastSync and ns.Model.SyncRelative(math.max(S.zero,GetServerTime()-status.lastSync))
+ UI.shownQueued,UI.shownLocked=status.queued>S.zero,status.locked
  local points=not W.Blocked()and ns.MemberPoints and ns.MemberPoints.State()
  local hasPoints=ns.MemberPoints and ns.MemberPoints.Started(points)
  if hasPoints then
@@ -560,6 +587,7 @@ function UI.Open(query)
  if not g then g=UI.frame:CreateAnimationGroup();UI.frame.phCounter=g;local a=g:CreateAnimation("Alpha");a:SetFromAlpha(S.full);a:SetToAlpha(S.full);a:SetDuration(T.motion.drawer) end
  W.animations[g]=UI.frame;g.phStarted=GetTime()
  g:SetScript("OnUpdate",function(self)
+  if ns.Errors.measuring then ns.Errors.Label("OnUpdate window opening count-up")end
   local progress=math.min(S.full,(GetTime()-self.phStarted)/T.motion.drawer)
   for i,c in ipairs(UI.chips) do if i~=S.statCount then c.value:SetText(math.floor(UI.statValues[i]*progress)) end end
  end)

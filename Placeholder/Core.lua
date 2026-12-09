@@ -3,7 +3,7 @@ local addonName, ns = ...
 local CreateFrame=ns.Errors.CreateFrame
 local C_Timer=ns.Errors.Timer
 
-local ADDON_VERSION = "0.11.10"
+local ADDON_VERSION = "0.11.13"
 ns.VERSION = ADDON_VERSION
 local AceComm = LibStub("AceComm-3.0")
 
@@ -43,7 +43,7 @@ initialize=function(guild)
   for _,root in ipairs(sessionRoots) do earlierSessions[root] = true end
   sessionRoots = {}
   local function live()return guild~=nil and epoch==generation and committed and selectedGuild==guild and IsInGuild()and GetGuildInfo("player")==guild end
-  local function after(seconds,fn)C_Timer.After(seconds,function()if live()then fn()end end)end
+  local function after(seconds,fn,label)C_Timer.After(seconds,function()if ns.Errors.measuring then ns.Errors.Label(label or "timer Core")end;if live()then fn()end end)end
   local function runtimeFrame(...)
    local f=CreateFrame(...)
    if guild then runtimeFrames[#runtimeFrames+1]=f
@@ -177,13 +177,13 @@ local sync = ns.SyncModule.New(identityEnv({
   onLink = function(sender, body) if ns.BridgeClient then ns.BridgeClient.Relay(sender, body) end end,
   beforePointsChange = function()ns.Stores.Backup(db,GetServerTime(),ADDON_VERSION)end,
   now = function() return GetServerTime() end,
-  after = function(seconds, fn) after(seconds, fn) end,
+  after=function(seconds,fn)after(seconds,fn,"timer Sync")end,
   random = function(lo, hi) return math.random(lo, hi) end,
   isLocked = lockdown,
   transmit = function(dist, target, text, onChunk, entry)
     AceComm:SendCommMessage(ns.SyncModule.PREFIX, text, dist, ns.Sync and ns.Sync.Target(target)or target, "NORMAL", ns.Errors.Wrap("comm:chunk",function(e, sent, total, didSend)
       onChunk(e, sent, total, didSend)
-      if sent >= total then ns.UI.RequestRefresh() end
+      if sent >= total then ns.UI.Notice() end
     end), entry, live)
   end,
 }))
@@ -211,7 +211,7 @@ local prof = ns.Professions.New(identityEnv({
   inCombat = function() return InCombatLockdown() end,
   isLocked = lockdown,
   myClass = function() local _, class = UnitClass("player") return class end,
-  after = function(seconds, fn) after(seconds, fn) end,
+  after=function(seconds,fn)after(seconds,fn,"timer Professions")end,
   inWorld = function() return fullyInWorld end,
   print = function(text) print("<placeholder> " .. text) end,
   toast = function(member) professionToast = member; return ns.Toast.Enqueue(member) end,
@@ -271,7 +271,7 @@ local function bankItemInfo(id)
   if not ok or type(name) ~= "string" or name == "" then
     -- Not loaded yet: ask for it, and redraw when it arrives. Names never travel.
     pcall(function()
-      Item:CreateFromItemID(id):ContinueOnItemLoad(ns.Errors.Wrap("item:loaded",function() ns.UI.RequestRefresh() end))
+      Item:CreateFromItemID(id):ContinueOnItemLoad(ns.Errors.Wrap("item:loaded",function() ns.UI.itemEpoch=(ns.UI.itemEpoch or 0)+1;ns.UI.RequestRefresh() end))
     end)
     return nil
   end
@@ -308,7 +308,7 @@ local bank = ns.Bank.New(identityEnv({
   isOpen = function() return ns.BankOpen and ns.BankOpen.open end,
   inCombat = function() return InCombatLockdown() end,
   isLocked = lockdown,
-  after = function(seconds, fn) after(seconds, fn) end,
+  after=function(seconds,fn)after(seconds,fn,"timer Bank scan")end,
   inGuild = live,
   guild = guildName,
   numTabs = function() return (bankCall("GetNumGuildBankTabs")) end,
@@ -421,7 +421,7 @@ ledger = ns.BankLedger.New(identityEnv({
   sleeps=true,keepAwake=windowShown,
   beforeChange=function()if points then points.Hold()end end,
   me = me, db = db, now = GetServerTime,
-  after = function(s, fn) after(s, fn) end,
+  after=function(s,fn)after(s,fn,"timer Bank ledger")end,
   shareOn = function() return ns.UI.db.shareBankScans ~= false end,
   isOpen = function() return ns.BankOpen and ns.BankOpen.open end,
   inGuild = live, guild = guildName,
@@ -487,7 +487,7 @@ local function refreshPointsAccess()
    end,
    requestItem=function(item)local request=C_Item and C_Item.RequestLoadItemDataByID;if type(request)=="function"then return pcall(request,item)end;return false end,
    requestOwner=db.datasets.pointreq and db.datasets.pointreq[me]and (db.datasets.pointreq[me].identityOwner or me),
-   after=function(s,fn)after(s,fn)end,guild=function()return guild or ""end,
+   after=function(s,fn)after(s,fn,"timer Points")end,guild=function()return guild or ""end,
    changed=function()
     ns.UI.RequestRefresh();ns.Startup.Optional("MemberPoints","Observe")
     if points and not points.Busy()and points.HasCategories()and ns.BankContext and sync.datasets.bank then
@@ -637,7 +637,7 @@ if guild and ns.CraftingOrders and ns.CraftingRuntime then
   pcall(trade.RegisterEvent,trade,event)
  end
  local observe=runtime.TradeEvent(sync,function()return identity end)
- trade:SetScript("OnEvent",function(_,...)observe(...)end)
+ trade:SetScript("OnEvent",function(_,...)if ns.Errors.measuring then ns.Errors.Label("event trade "..tostring((...)))end;observe(...)end)
 end
 
 ns.Startup.Optional("Officers","SyncPage")
@@ -773,9 +773,10 @@ end
 
 AceComm:RegisterComm(ns.SyncModule.PREFIX, ns.Errors.Wrap("comm:receive",function(_, message, distribution, sender)
   if not live()then return end
+  if ns.Errors.measuring then ns.Errors.Label("addon message (not read)")end
   ns.ObserveSender(sender)
   sync.Receive(sender, message, distribution)
-  ns.UI.RequestRefresh()
+  ns.UI.Notice()
 end))
 
 local frame = runtimeFrame("Frame")
@@ -821,6 +822,7 @@ local function rosterEvent()
   after(since and since<1 and since>=0 and 1-since or 1,rosterLater)
 end
 frame:SetScript("OnEvent", function(_, event, unit)
+  if ns.Errors.measuring then ns.Errors.Label("event "..event)end
   rosterEpoch=rosterEpoch+1
   if event == "PLAYER_LOGIN" then
     onLogin()
@@ -859,7 +861,7 @@ local function bankTabs()
  return n,visible
 end
 ns.BankOpen=ns.BankState.New({
- now=GetServerTime,after=function(s,fn)after(s,fn)end,
+ now=GetServerTime,after=function(s,fn)after(s,fn,"timer Bank open check")end,
  guildBanker=function()return Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType.GuildBanker end,
  hasQuery=function()return C_PlayerInteractionManager and type(C_PlayerInteractionManager.IsInteractingWithNpcOfType)=="function"end,
  interacting=function()
@@ -912,6 +914,7 @@ profFrame:RegisterEvent("PLAYER_LEAVING_WORLD")
 profFrame:RegisterEvent("NEW_RECIPE_LEARNED")
 profFrame:RegisterEvent("SKILL_LINES_CHANGED")
 profFrame:SetScript("OnEvent", function(_, event, recipeID)
+  if ns.Errors.measuring then ns.Errors.Label("event professions "..event)end
   if event == "PLAYER_LEAVING_WORLD" then
     fullyInWorld = false
     prof.ScanSkillLines(event)
@@ -928,7 +931,8 @@ end)
 
 local pointsItems=runtimeFrame("Frame")
 pointsItems:RegisterEvent("GET_ITEM_INFO_RECEIVED");pointsItems:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-pointsItems:SetScript("OnEvent",function(_,_,item,success)
+pointsItems:SetScript("OnEvent",function(_,event,item,success)
+ if ns.Errors.measuring then ns.Errors.Label("event item data "..tostring(event))end
  if item then points.ItemLoaded(item)end
  if ns.BankVault then ns.BankVault.ItemDataLoaded(item,success)end
  if ns.BridgeExport then ns.BridgeExport.ItemLoaded(item,success)end
@@ -990,8 +994,19 @@ SlashCmdList["PLACEHOLDER"] = ns.Errors.Wrap("slash:placeholder",function(input)
     if lc and lc.Status then detail.stores[#detail.stores+1]="Bank ledger: "..lc.Status()end
     tally("Points",pc,pc and pc.tally and pc.tally.rebuilds or 0,"rebuilds")
     tally("Bank ledger",lc,lc and lc.replayCount or 0,"replays")
+    do
+     local t=pc and pc.tally
+     if t and t.causes then
+      local list={};for cause,n in pairs(t.causes)do list[#list+1]={cause,n}end
+      table.sort(list,function(x,y)if x[2]~=y[2]then return x[2]>y[2]end;return x[1]<y[1]end)
+      local parts={};for i=1,math.min(4,#list)do parts[i]=("%s %d"):format(list[i][1],list[i][2])end
+      detail.tallies[#detail.tallies+1]=("Points rebuild requests this session: %d (%s); %d passes ran"):format(t.requests or 0,#parts>0 and table.concat(parts,", ")or "none",t.rebuilds or 0)
+     end
+    end
     if ns.RosterTally then detail.tallies[#detail.tallies+1]=ns.RosterTally()end
     for _,line in ipairs(ns.Stores.MemoryLines(megabytes,ns.Stores.Memory(db,ns,extra),loadingScreens,earlier,detail))do print("<placeholder> "..line)end
+  elseif command == "lag" then
+    ns.Errors.Lag(function(report) if type(PlaceholderDB)=="table"then PlaceholderDB.lagReport=report end end)
   elseif command == "officers" then
     if ns.Officers and ns.Officers.Entitled()then ns.UI.Open();ns.UI.SelectPage("officers")end
   elseif command == "find" then
@@ -1029,6 +1044,7 @@ end)
 local observer=CreateFrame("Frame")
 for _,event in ipairs({"PLAYER_LOGIN","GUILD_ROSTER_UPDATE","PLAYER_GUILD_UPDATE","PLAYER_LOGOUT","PLAYER_LEAVING_WORLD","PLAYER_ENTERING_WORLD"})do observer:RegisterEvent(event)end
 observer:SetScript("OnEvent",function(_,event,unit)
+ if ns.Errors.measuring then ns.Errors.Label("event guild watch "..event)end
  if not addonLoaded then return end
  if event=="PLAYER_LOGOUT"or event=="PLAYER_LEAVING_WORLD"then
   -- Some clients leave world before saving. Capture before the guild is suspended.
@@ -1066,6 +1082,7 @@ observer:SetScript("OnEvent",function(_,event,unit)
   else
    candidateGuild=name
    C_Timer.After(10,function()
+    if ns.Errors.measuring then ns.Errors.Label("timer guild roster request")end
     if not selectedGuild and candidateGuild==name and IsInGuild()and GetGuildInfo("player")==name then C_GuildInfo.GuildRoster()end
    end)
   end

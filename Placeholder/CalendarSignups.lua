@@ -578,6 +578,7 @@ function B.Attach(service,env,changed,wire,member)
    local ticket={at=nextWake}
    scheduled=ticket
    env.after(math.max(1,nextWake-now),function()
+    if ns.Errors and ns.Errors.measuring then ns.Errors.Label("timer calendar sign-ups") end
     if scheduled~=ticket then return end
     scheduled=nil
     if service.Ready() then changed() end

@@ -69,9 +69,9 @@ function M.New(env)
   for _,event in ipairs({'GUILDBANKFRAME_OPENED','GUILDBANKFRAME_CLOSED','PLAYER_INTERACTION_MANAGER_FRAME_SHOW','PLAYER_INTERACTION_MANAGER_FRAME_HIDE','GUILDBANKBAGSLOTS_CHANGED','GUILDBANK_UPDATE_MONEY','GUILDBANK_UPDATE_TABS','GUILDBANKLOG_UPDATE','PLAYER_LEAVING_WORLD'})do
    pcall(frame.RegisterEvent,frame,event)
   end
-  frame:SetScript('OnEvent',function(_,event,...)C.Event(event,...)end)
+  frame:SetScript('OnEvent',function(_,event,...)if ns.Errors and ns.Errors.measuring then ns.Errors.Label('event bank '..event)end;C.Event(event,...)end)
   if env.hasQuery()then
-   local function poll()C.Query();env.after(0.5,poll)end
+   local function poll()if ns.Errors and ns.Errors.measuring then ns.Errors.Label('timer Bank open poll (0.5 s)')end;C.Query();env.after(0.5,poll)end
    env.after(0,poll)
   end
  end

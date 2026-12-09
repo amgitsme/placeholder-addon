@@ -375,7 +375,7 @@ function C.New(env)
      queued[key]=nil
      if env.after and not retryNotice then
       retryNotice=true
-      env.after(3,function() retryNotice=nil;service.Observe() end)
+      env.after(3,function() if ns.Errors and ns.Errors.measuring then ns.Errors.Label("timer crafting notice retry") end; retryNotice=nil;service.Observe() end)
      end
      break
     end

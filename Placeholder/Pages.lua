@@ -51,25 +51,40 @@ local function bindProfession(row,p)
  row:SetHeight(S.sliderH)
  return S.sliderH
 end
+-- The list measures every activity row (thousands) with one hidden row. A
+-- height depends on the text and the width only, so it is measured once.
+-- A list that overflows measures at two widths, so heights are kept per width.
+local activityHeights={}
 local function bindActivity(row,event)
+ local heights
+ if not row:IsShown()then
+  local width=row:GetWidth()
+  heights=activityHeights[width]
+  if not heights then heights={};activityHeights[width]=heights end
+  local known=heights[event.text]
+  if known then return known end
+ end
  row.entry=event
  row.name:SetText(event.text);row.name:SetWidth(row:GetWidth()-S.buttonW);row.name:SetWordWrap(true)
  row.meta:SetText(event.time or M.Relative(event.at))
  local height=math.max(S.sliderH,row.name:GetStringHeight()+S.rowGap)
  row:SetHeight(height)
+ if heights then heights[event.text]=height end
  return height
 end
 -- One row per bank ledger entry, kept while the window is open and filled in
 -- again on every draw; a redraw of the same ledger creates no row.
 local activityRows
-local function activity()
+local function newer(a,b)if a.at==b.at then return tostring(a.id)<tostring(b.id)end;return a.at>b.at end
+-- The bank's rows, in order. A notice redraw reuses them until the ledger changes.
+local bankRows,bankRowsStamp
+local function bankActivity(fresh)
+ local ledger=ns.BankLedgerClient
+ local entries=ns.BankView.Entries() or {}
+ local stamp=tostring(entries)..":"..#entries..":"..tostring(ledger and ledger.Print())..":"..tostring(UI.itemEpoch)
+ if not fresh and bankRows and stamp==bankRowsStamp then return bankRows end
  local rows={}
  activityRows=activityRows or setmetatable({},{__mode="k"})
- for _,event in ipairs(M.Home().feed)do
-  local text=event.name.." · "..event.kind
-  rows[#rows+1]={id=text..event.at,text=text,at=event.at}
- end
- local entries=ns.BankView.Entries() or {}
  local context=#entries>S.zero and ns.BankView.Context()
  for _,e in ipairs(entries)do
   local actor=e.who or e.member or e.actor or e.name or "Guild bank"
@@ -87,8 +102,38 @@ local function activity()
   row.text=actor.." · "..verb..(detail and (" "..detail)or "");row.at=at
   rows[#rows+1]=row
  end
- table.sort(rows,function(a,b)if a.at==b.at then return tostring(a.id)<tostring(b.id)end;return a.at>b.at end)
+ table.sort(rows,newer)
+ bankRows,bankRowsStamp=rows,stamp
  return rows
+end
+local function activity(fresh)
+ local feed={}
+ for _,event in ipairs(M.Home().feed)do
+  local text=event.name.." · "..event.kind
+  feed[#feed+1]={id=text..event.at,text=text,at=event.at}
+ end
+ table.sort(feed,newer)
+ local rows,bank={},bankActivity(fresh)
+ local i=S.indexBase
+ for _,row in ipairs(bank)do
+  while feed[i]and newer(feed[i],row)do rows[#rows+1]=feed[i];i=i+1 end
+  rows[#rows+1]=row
+ end
+ while feed[i]do rows[#rows+1]=feed[i];i=i+1 end
+ return rows
+end
+-- The bank figures and the points figures cost the most, so a notice redraw
+-- computes them again only when what they are read from has changed.
+local function bankStamp(points,minute)
+ local count,revs,ats=S.zero,S.zero,S.zero
+ local dataset=ns.Sync.datasets.bank
+ for _,r in pairs(dataset and dataset.records or {})do count=count+1;revs=revs+(r.rev or S.zero);ats=ats+(r.at or S.zero)end
+ local ledger=ns.BankLedgerClient
+ return count..":"..revs..":"..ats..":"..tostring(ledger and ledger.Print())..":"..tostring(UI.itemEpoch)..":"..tostring(points)..":"..minute
+end
+local function activityStamp()
+ local ledger=ns.BankLedgerClient
+ return tostring(ledger and ledger.Print())..":"..tostring(UI.itemEpoch)..":"..tostring(M.feed)..":"..#M.feed
 end
 local function className(class)
  local names=LOCALIZED_CLASS_NAMES_MALE
@@ -145,6 +190,12 @@ UI.RegisterPage{
  end,
  refresh=function(h)
   if W.Blocked()then return end
+  -- A notice redraw (UI.paced) with the same data in the same minute changes nothing.
+  local paced=UI.paced==GetTime()
+  local minute=math.floor(GetServerTime()/S.bankMinute)
+  if paced and h.seen==UI.revision and h.minute==minute then h.skipLayout=true;return end
+  h.seen,h.minute,h.skipLayout=nil,minute,nil
+  local revision=UI.revision
   local home=M.Home()
   h.empty.message:SetText((home.first or home.empty)and "You're the first one here · invite your guild."or "Share the addon with your guild.")
   local guild=M.GuildAtGlance();h.glance.data=guild
@@ -170,10 +221,18 @@ UI.RegisterPage{
   h.professions:SetText(covered.." professions  ·  "..shared.." sharing")
   local own=ns.ProfessionView.Member(ns.Sync.me);h.professionRows=own and own.professions or {}
   h.professionTile.copy:SetShown(#h.professionRows==S.zero)
-  local bank=ns.BankView.HomeData()
-  h.bankTile.copy:SetText(bank.gold and (ns.BankView.PlainMoney(bank.gold)..
-   (bank.top and ("  ·  Top donor "..bank.top.name)or ""))or "No scan yet. Open the guild bank.")
-  local points=ns.MemberPoints.State()
+  -- Held while the page is shown, so the client does not collect and copy it again.
+  local points=ns.MemberPoints.State();h.points=points
+  local stamp=bankStamp(points,minute)
+  if not paced or h.bankStamp~=stamp then
+   local bank=ns.BankView.HomeData()
+   h.bankTile.copy:SetText(bank.gold and (ns.BankView.PlainMoney(bank.gold)..
+    (bank.top and ("  ·  Top donor "..bank.top.name)or ""))or "No scan yet. Open the guild bank.")
+   h.bankStamp=stamp
+  end
+  local entitled=ns.Officers.Entitled()
+  if not paced or not points or h.pointsDrawn~=points or h.pointsMinute~=minute or h.pointsEntitled~=entitled then
+  h.pointsDrawn,h.pointsMinute,h.pointsEntitled=points,minute,entitled
   if ns.MemberPoints.Started(points) then
    local balance=ns.Points.Balance(points,ns.Sync.me);local affordable=S.zero
    local now=GetServerTime()
@@ -184,13 +243,14 @@ UI.RegisterPage{
    end
    h.myPoints.copy:SetText(ns.MemberPoints.Number(balance.available).." available  ·  "..ns.PointsGuide.Count(affordable,"affordable reward"))
   else h.myPoints.copy:SetText("Points are not started yet. Open My points.")end
-  local entitled=ns.Officers.Entitled();local badges=entitled and points and ns.Points.Badges(points)
+  local badges=entitled and points and ns.Points.Badges(points)
  if badges and ns.MemberPoints.Started(points)then
    h.needs.copy:SetText((badges.openRequests>S.zero or badges.reviewItems>S.zero)and
     (ns.PointsGuide.Count(badges.openRequests,"open request").."  ·  "..ns.PointsGuide.Count(badges.reviewItems,"review item"))
     or "Nothing pending. Open Officers to review.")
   else
    h.needs.copy:SetText(entitled and "Open Officers to check points setup."or "Open your professions to share recipes.")
+  end
   end
   local calendar=ns.CalendarClient
   local nextEvent=calendar and calendar.Next()
@@ -208,11 +268,17 @@ UI.RegisterPage{
   -- If the next event is already the only invitation, its status supplies the Home notice.
   if #invitations==1 and nextEvent and invitation.id==nextEvent.id then invitation=nil end
   showEvent(h.invitation,invitation,invitation and (calendar.Status(invitation.event)..(#invitations>1 and (" · "..#invitations.." unanswered")or "")))
-  h.activities=activity();h.activity.copy:SetShown(#h.activities==0)
+  local feed=activityStamp()
+  if not paced or not h.activities or h.activityStamp~=feed then h.activities=activity(not paced);h.activityStamp=feed end
+  -- A draw the player or the window asked for measures the rows afresh.
+  if not paced then activityHeights={}end
+  h.activity.copy:SetShown(#h.activities==0)
+  h.seen=revision
  end,
  search=function(q)return pageSearch("Home","home",q)end,
 }
 UI.pages.home.layout=function(h)
+ if h.skipLayout then h.skipLayout=nil;return end
  local L=ns.Layout
  local width=h:GetWidth()
  local half=(width-S.rowGap)*S.half
@@ -261,7 +327,11 @@ UI.pages.home.layout=function(h)
  L.Place(h.professionList,h.professionTile,S.pad,professionTop,inner,math.max(S.pixel,professionH-professionTop-S.rowGap))
  h.professionList:Refresh(h.professionRows or {},nil,ns.Sync.me)
  L.Place(h.activity.list,h.activity,S.pad,activityTop,width-S.pad-S.pad,math.max(S.pixel,h.activity:GetHeight()-activityTop-S.rowGap))
- h.activity.list:Refresh(h.activities or {},nil,"Guild activity")
+ -- The same rows in the same space keep their measured heights: a notice redraw
+ -- only fills the visible ones again (their "5 min ago").
+ local list=h.activity.list
+ if UI.paced==GetTime()and not list.released and list.rows==h.activities and list.measuredWidth==list:GetWidth()and list.measuredHeight==list:GetHeight()then list:Render()
+ else list:Refresh(h.activities or {},nil,"Guild activity")end
 end
 
 local memberState={sort="Name",presence="Everyone",mode="Cards"}
@@ -593,7 +663,8 @@ UI.pages.settings.layout=function(h)
 end
 
 UI.pages.home.release=function(h)
- h.activities=nil;h.professionRows=nil;activityRows=nil
+ h.points,h.pointsDrawn,h.bankStamp,h.seen,h.skipLayout=nil,nil,nil,nil,nil
+ h.activities=nil;h.professionRows=nil;activityRows,bankRows=nil,nil;activityHeights={}
  if h.glance then h.glance.data=nil end
  if h.nextEvent then h.nextEvent.row=nil end
  if h.invitation then h.invitation.row=nil end

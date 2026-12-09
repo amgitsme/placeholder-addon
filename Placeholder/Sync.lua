@@ -480,6 +480,7 @@ function Sync.New(env)
       local recipient,own=S.Resolve(msg.r),S.Resolve(S.me)
       if not recipient or not own or recipient~=own then return end
     end
+    if ns.Errors and ns.Errors.measuring then ns.Errors.Label("addon message " .. tostring(msg.t)) end
     if msg.t == "HELLO" then S.OnHello(msg, sender)
     elseif msg.t == "NEED" then S.OnNeed(msg, sender, distribution)
     elseif msg.t == "DATA" then S.OnData(msg, sender, distribution)

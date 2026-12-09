@@ -195,8 +195,14 @@ function R.Ready()
  if W.Blocked()or R.pending or not IsInGuild()then return end
  local s=R.State();if R.Started(s)then return s end
 end
+-- A click runs a pending points rebuild before it reads the request.
+local function catchUp()
+ local c=ns.PointsClient
+ if c and c.Busy and c.Flush and c.Busy()then c.Flush()end
+end
 function R.CancelPreview()if R.pending then return end;R.confirm=nil;R.message=nil;R.Refresh()end
 function R.Confirm()
+ catchUp()
  local s=R.Ready();local f=R.confirm;if not s or not f or not f.cancel then return false end
  local r=s.requests[f.cancel]
  if not r or r.member~=ns.Sync.me or r.status~="open"then R.confirm=nil;R.Refresh();return false end
@@ -205,6 +211,7 @@ function R.Confirm()
  R.Refresh();return ok
 end
 function R.CancelRequest(id)
+ catchUp()
  local s=R.Ready();local r=s and s.requests[id]
  if r and r.member==ns.Sync.me and r.status=="open"then R.confirm={cancel=id};R.Refresh()end
 end

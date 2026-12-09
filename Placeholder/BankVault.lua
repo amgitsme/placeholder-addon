@@ -223,6 +223,7 @@ local function watch()
  if C.timer then return end
  C.timer=true
  C_Timer.After(S.vaultAckTick,function()
+  if ns.Errors.measuring then ns.Errors.Label("timer bank checkout watch")end
   C.timer=nil
   if W.Blocked()then watch();return end
   if C.order or C.priceJob then
@@ -238,8 +239,16 @@ local function clearResult(d)
  if C.results then C.results[d.scope]=nil end
 end
 
+-- A click is a user action: it pays for a pending points rebuild instead of
+-- being refused while the view says "reconciling".
+local function current(host)
+ local points=ns.PointsClient
+ if points and points.Flush and points.Busy()then points.Flush();V.Refresh()end
+ return held(host)
+end
+
 local function add(host,item,quantity)
- local d=held(host);if not d then return end
+ local d=current(host);if not d then return end
  if d.busy or C.order or quantity<1 or quantity>C.Maximum(d,item,true)then return end
  local line=find(d.cart,item)
  if line and line.filed then return end
@@ -253,7 +262,7 @@ end
 
 function C.Click(host,cell,mouse)
  if W.Blocked()or cell.slot.empty then return end
- local d=held(host);if not d then return end
+ local d=current(host);if not d then return end
  local q=C.Quote(d,cell.slot.itemId)
  if mouse=="RightButton" and not d.officer then return end
  if mouse~="RightButton" and IsShiftKeyDown and IsShiftKeyDown()then
@@ -352,7 +361,7 @@ local function editField(parent,text,numeric)
 end
 
 function C.BeginPrice(host)
- local d=held(host);if not d then return end
+ local d=current(host);if not d then return end
  local choice=host.vaultChoice
  if not d.officer or not d.state or not choice or d.busy or C.priceJob then return end
  local q=C.Quote(d,choice.item)
@@ -370,7 +379,7 @@ function C.BeginPrice(host)
 end
 
 local function savePrice(host,inherit)
- local d=held(host);if not d then return end
+ local d=current(host);if not d then return end
  local x=host.vaultChoice
  if not d.officer or not d.state or not x or d.busy or C.priceJob then return end
  local p=host.vaultPopover
@@ -405,7 +414,7 @@ local function savePrice(host,inherit)
 end
 
 local function request(host)
- local d=held(host);if not d then return end
+ local d=current(host);if not d then return end
  local total=C.Totals(d)
  if d.busy or C.order or total.reason or total.count==0 then return end
  local lines={}
@@ -427,7 +436,7 @@ local function request(host)
 end
 
 local function setQuantity(host,r,delta)
- local d=held(host)
+ local d=current(host)
  if not r or not d or d.busy or r.line.filed or C.order then return end
  local n=r.line.quantity+delta
  if n<1 or delta>0 and n>C.Maximum(d,r.line.item,false)then return end
@@ -555,6 +564,7 @@ local function deadline(host,d)
  if host.vaultDeadline==nextAt then return end
  host.vaultDeadline=nextAt
  C_Timer.After(math.max(S.vaultAckTick,nextAt-d.now),function()
+  if ns.Errors.measuring then ns.Errors.Label("timer vault discount deadline")end
   if host.vaultDeadline~=nextAt then return end
   host.vaultDeadline=nil
   if host:IsVisible()and V.state.mode=="Vault"then V.Refresh()end

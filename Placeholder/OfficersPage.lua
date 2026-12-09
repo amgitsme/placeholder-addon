@@ -15,6 +15,7 @@ local function fields(form,items)
  form.fields=items;form.values={};for _,f in ipairs(items)do form.values[f.key]=f.value or ""end
 end
 function O.Begin(action,r,d)
+ d=O.Current(d)
  if d.busy or O.job or not O.Entitled()or not ns.PointsClient.State()then return end
  O.message=nil;local f={action=action,target=r,fields={},values={}};O.form=f
  local p={};local fs={};local function add(k,l,v)fs[#fs+1]=field(k,l,v)end
@@ -278,8 +279,9 @@ function O.Build(host)
    elseif r then local choices=O.Actions(r);if choices[S.indexBase]then O.Begin(choices[S.indexBase],r,UI.Held(host,"snapshot"))end end
    return
   end
-  if not O.Preview(UI.Held(host,"snapshot"),true)or not O.form then return end
-  if O.form.confirming then O.Confirm(UI.Held(host,"snapshot"))else O.form.confirming=true;O.UpdateForm(host)end
+  local d=O.Current(UI.Held(host,"snapshot"))
+  if not O.Preview(d,true)or not O.form then return end
+  if O.form.confirming then O.Confirm(d)else O.form.confirming=true;O.UpdateForm(host)end
  end,true);host.prepare:SetWidth(S.pointsPrimaryW);host.prepare:SetPoint("BOTTOMRIGHT",-S.pad,S.pad)
  host.confirm=button(host.right,"Confirm",function()if O.form and O.form.plan then O.Confirm(UI.Held(host,"snapshot"))end end);host.confirm:Hide()
  host.cancel=button(host.right,"Back",O.Cancel,S.bankSmallControl);host.cancel:SetPoint("BOTTOMLEFT",S.pad,S.pad)

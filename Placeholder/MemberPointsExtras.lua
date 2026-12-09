@@ -112,7 +112,7 @@ function R.Observe()
   if held.nextAt and R.noticeDue~=held.nextAt then
    R.noticeDue=held.nextAt
    R.noticeGeneration=(R.noticeGeneration or S.zero)+S.indexBase;local generation=R.noticeGeneration
-   C_Timer.After(math.max(T.motion.pointsTick,held.nextAt-GetServerTime()),function()if generation==R.noticeGeneration then R.Observe()end end)
+   C_Timer.After(math.max(T.motion.pointsTick,held.nextAt-GetServerTime()),function()if ns.Errors.measuring then ns.Errors.Label("timer points notice")end;if generation==R.noticeGeneration then R.Observe()end end)
   end
   R.UpdateMarkers();return
  end
@@ -134,7 +134,7 @@ function R.Observe()
   R.noticeGeneration=(R.noticeGeneration or S.zero)+S.indexBase;local generation=R.noticeGeneration
   local wait=retry and T.motion.pointsNotice or math.max(T.motion.pointsTick,nextAt-GetServerTime())
   R.noticeDue=not retry and nextAt or nil
-  C_Timer.After(wait,function()if generation==R.noticeGeneration then R.Observe()end end)
+  C_Timer.After(wait,function()if ns.Errors.measuring then ns.Errors.Label("timer points notice")end;if generation==R.noticeGeneration then R.Observe()end end)
  end
  mark=client and client.Mark and client.Mark()
  UI.db.pointsObserved[scope]=mark and not retry and {mark=mark,nextAt=nextAt}or nil
@@ -152,11 +152,13 @@ local function work()
  R.InstallTooltip();R.UpdateMarkers();R.Observe();UI.RequestRefresh()
 end
 local function later()
+ if ns.Errors.measuring then ns.Errors.Label("timer points markers")end
  R.workQueued=false
  if not ns.ready or W.Blocked()then return end -- leaving the fight runs it
  work()
 end
 R.events:SetScript("OnEvent",function(_,event)
+ if ns.Errors.measuring then ns.Errors.Label("event points markers "..event)end
  if not ns.ready then return end
  if event=="PLAYER_REGEN_DISABLED"then for _,m in pairs(R.markers)do m:Hide()end;return end
  if W.Blocked()then return end

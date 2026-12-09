@@ -17,7 +17,7 @@ function Toast.Pump()
  if #Toast.queue==0 then return false end
  local remaining=T.motion.toastGap-(GetTime()-Toast.last)
  if remaining>S.zero then
-  if not Toast.armed then Toast.armed=true;C_Timer.After(remaining,function() Toast.armed=false;Toast.Pump() end) end
+  if not Toast.armed then Toast.armed=true;C_Timer.After(remaining,function() if ns.Errors.measuring then ns.Errors.Label("timer next toast")end;Toast.armed=false;Toast.Pump() end) end
   return false
  end
  local member=table.remove(Toast.queue,1)
@@ -52,7 +52,7 @@ function Toast.Pump()
  local UI=ns.UI
  if UI and UI.pageHost then UI.OwnFrame(f,UI.pageHost)elseif UI then f.placeholderPage=nil;UI.owned[f]=nil end
  f:Show();if member.delivered then member.delivered()end;W.Animate(f,"page",S.zero,-T.motion.rise)
- C_Timer.After(T.motion.toast,function() f:Hide();if f.phAnimation then f.phAnimation:Stop() end end)
+ C_Timer.After(T.motion.toast,function() if ns.Errors.measuring then ns.Errors.Label("timer hide toast")end;f:Hide();if f.phAnimation then f.phAnimation:Stop() end end)
  Toast.Pump();return true
 end
 function Toast.Cancel()

@@ -317,7 +317,14 @@ function O.Cancel()
  if O.job then return end
  O.form=nil;O.message=nil;O.Refresh()
 end
+-- A click runs a pending points rebuild, then acts on the rebuilt view.
+function O.Current(d)
+ local c=ns.PointsClient
+ if not(c and c.Busy and c.Flush and c.Busy())then return d end
+ c.Flush();return O.Snapshot()
+end
 function O.Confirm(d)
+ d=O.Current(d)
  if not O.form or not O.form.plan or d.busy or O.job then return false end
  O.job={type=O.form.type,payloads=O.form.plan,index=ns.Theme.s.indexBase};O.SendNext(d);O.Refresh();return true
 end

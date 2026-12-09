@@ -316,7 +316,7 @@ function W.CursorBlink(cursor)
   g:SetScript("OnStop",function() W.animations[g]=nil;g:SetScript("OnUpdate",nil);cursor:SetAlpha(S.full) end)
  end
  -- Guard only while visible/playing, so messaging lockdown needs no transport change.
- g:SetScript("OnUpdate",function() if W.reduceMotion or W.Blocked() or not cursor:IsVisible() then g:Stop() end end)
+ g:SetScript("OnUpdate",function() if ns.Errors.measuring then ns.Errors.Label("OnUpdate text cursor blink")end;if W.reduceMotion or W.Blocked() or not cursor:IsVisible() then g:Stop() end end)
  W.animations[g]=cursor;g:Play();return true
 end
 function W.Tip(frame,text)

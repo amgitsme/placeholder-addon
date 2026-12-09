@@ -237,8 +237,10 @@ function P.Canonical(v)
  local sorted={};for k in pairs(v)do sorted[#sorted+1]=k end;table.sort(sorted,function(a,b)return tostring(a)<tostring(b)end)
  local out={"{"};for _,k in ipairs(sorted)do out[#out+1]=P.Canonical(k).."="..P.Canonical(v[k])..";" end;out[#out+1]="}";return table.concat(out)
 end
-function P.Checksum(v)
- local s=type(v)=="string"and v or P.Canonical(v);local h=0.0;for i=1,#s do h=(h*33+s:byte(i))%16777213 end;return h
+function P.Checksum(v,step)
+ local s=type(v)=="string"and v or P.Canonical(v);local h=0.0
+ for i=1,#s do h=(h*33+s:byte(i))%16777213;if step and i%1024==0 then step()end end
+ return h
 end
 local function shallow(t)local r={};for k,v in pairs(t)do r[k]=v end;return r end
 local function previewState(s)
@@ -715,8 +717,8 @@ P.PACK_SHAPES=150
 function P.Pack(value,step)
  local out,n,ok,work={},0,true,0
  local shapes,shapeList,scratch={}, {}, {}
- local function put(text)n=n+1;out[n]=text end
- local function tick()if step then work=work+1;if work%64==0 then step()end end end
+ local function put(text)n=n+1;out[n]=text;if step and n%512==0 then step()end end
+ local function tick()if step then work=work+1;if work%8==0 then step()end end end
  local pack
  local function scalar(v)
   local t=type(v)
@@ -798,8 +800,11 @@ function P.Pack(value,step)
   local body={};for i,field in ipairs(shape.fields)do body[i]=field.."=a"..i end
   head[#head+1]="local function "..shape.name.."("..table.concat(args,",")..")return{"..table.concat(body,",").."}end\n"
  end
- local text=table.concat(head).."return "..table.concat(out)
- if not compile(text)then return nil end
+ local parts={}
+ for i=1,n,300 do parts[#parts+1]=table.concat(out,"",i,math.min(i+299,n));if step then step()end end
+ local text=table.concat(head).."return "..table.concat(parts)
+ -- Not compiled here: a whole-text parse is one long run. P.Unpack compiles it on
+ -- waking and a text that does not read is rebuilt from the saved records.
  return text
 end
 -- The same plain data, compared in place: nothing is built.
@@ -825,7 +830,8 @@ P.PARK_DELAY=20
 P.PARK_TRIES=6
 -- Work spread across frames stops for this frame after so many milliseconds
 -- (the client's own clock; without one, after FRAME_STEPS steps as before).
-P.FRAME_MS=3
+P.FRAME_MS=4
+P.REBUILD_SETTLE=0.5
 function P.Clock()return type(debugprofilestop)=="function"and debugprofilestop()or nil end
 -- For /ph mem: the first file and line outside the stores that asked for them.
 function P.Caller()
@@ -840,7 +846,7 @@ end
 -- For /ph mem: how often a store was brought back, put away or rebuilt, and the
 -- longest single uninterrupted run of each kind in milliseconds.
 function P.Tally()
- local T={wakes=0,parks=0,rebuilds=0,longest=0,what=nil,by={}}
+ local T={wakes=0,parks=0,rebuilds=0,requests=0,causes={},longest=0,what=nil,by={}}
  function T.Add(kind,what,started)
   T[kind]=(T[kind]or 0)+1
   T.Time(what,started)
@@ -872,33 +878,72 @@ function P.New(env)
  local cold,packed,packFailed,appliedLedger,appliedMembers
  local summary={start=state.start,categories=false}
  local touched,parkTimer=false,false
+ local pendingFirst,stateChanged=nil,false
  local idleArms=0
  local comparedAccess
  local snapshot=setmetatable({},{__mode="v"});local revision,snapshotRevision,snapshotAt,snapshotDue=0,-1,-1,nil
  local function step()coroutine.yield()end
  local function attach()steppers[state]=step end
- local function dirty()cacheDirty=true;packed=nil;packFailed=false end
+ local function dirty()cacheDirty=true;stateChanged=true;packed=nil;packFailed=false end
  local wake,park,schedulePark,rebuild
  attach()
  local function deep(t)
   if type(t)~="table"then return t end
   local r={};for k,v in pairs(t)do r[k]=deep(v);step()end;return r
  end
- local function enqueue(fn)
-  queue[#queue+1]=coroutine.create(fn);if busy then return end;busy=true
-  local function tick()
-   local n=0
-   local started,wakes=P.Clock(),tally.wakes
-   while n<P.FRAME_STEPS and head<=#queue do
-    local co=queue[head];local ok,err=coroutine.resume(co);if not ok then error(err)end
-    n=n+1;if coroutine.status(co)=="dead"then head=head+1 end
-    if started and P.Clock()-started>=P.FRAME_MS then break end
-   end
-   if tally.wakes==wakes then tally.Time("one step of a rebuild",started)end
-   C.maxWork=math.max(C.maxWork,n)
-   if head<=#queue then env.after(0,tick)else queue,head,busy={},1,false;revision=revision+1;if cacheDirty then cacheDirty=false;C.Save()end;schedulePark();if env.changed then env.changed()end end
+ -- A requested rebuild waits once for P.REBUILD_SETTLE seconds after the queue
+ -- empties, so bursts of causes in the next few frames cost one pass; readers see
+ -- "reconciling" meanwhile. The pass then rebuilds once from the lowest index asked.
+ local settled,settling,settleToken,restarts=false,false,0,0
+ local tick
+ local function finish()
+  settled=false;queue,head,busy={},1,false;if stateChanged then revision=revision+1;stateChanged=false end;if cacheDirty then cacheDirty=false;C.Save()end;schedulePark();if env.changed then env.changed()end
+ end
+ local function rebuildPass()
+  while not wake()do step()end
+  local from=pendingFirst;pendingFirst=nil
+  if from then dirty();rebuild(from)end
+ end
+ function tick()
+  settling=false
+  local n=0
+  local started,wakes=P.Clock(),tally.wakes
+  while n<P.FRAME_STEPS and head<=#queue do
+   local co=queue[head];local ok,err=coroutine.resume(co);if not ok then error(err)end
+   n=n+1;if coroutine.status(co)=="dead"then head=head+1 end
+   if started and P.Clock()-started>=P.FRAME_MS then break end
   end
-  env.after(0,tick)
+  if tally.wakes==wakes then tally.Time("one step of a rebuild",started)end
+  C.maxWork=math.max(C.maxWork,n)
+  if head<=#queue then env.after(0,tick);return end
+  if pendingFirst then
+   if settled then
+    settled=false;restarts=0;queue[#queue+1]=coroutine.create(rebuildPass);env.after(0,tick)
+   else
+    settled=true;settling=true;settleToken=settleToken+1;local mine=settleToken
+    env.after(P.REBUILD_SETTLE,function()if settling and settleToken==mine then tick()end end)
+   end
+   return
+  end
+  settled=false
+  finish()
+ end
+ local function enqueue(fn)
+  queue[#queue+1]=coroutine.create(fn)
+  if busy then
+   -- Work that arrives while a rebuild settles runs now; the pass still follows it.
+   if settling then settling=false;if restarts<4 then restarts=restarts+1;settled=false end;env.after(0,tick)end
+   return
+  end
+  busy=true;env.after(0,tick)
+ end
+ -- Every request to rebuild is recorded as "dirty from index N" and returns. One
+ -- deferred pass rebuilds once from the lowest index asked for; a request made
+ -- while it runs starts one more pass after it.
+ local function ask(first,cause)
+  tally.requests=tally.requests+1;tally.causes[cause]=(tally.causes[cause]or 0)+1
+  if not pendingFirst or first<pendingFirst then pendingFirst=first end
+  if not busy then enqueue(function()end)end
  end
  local function witness(e,allowOwn)return P.Witness(e,C.evidence,access,allowOwn,step)end
  local function checkpoint(i)
@@ -909,8 +954,8 @@ function P.New(env)
  -- What a saved action record must still say for the cache to stand.
  local function actionBase(a)return a.at.."|"..a.type.."|"..P.Canonical(a.payload).."|"end
  local function actionPrint(a)return actionBase(a)..tostring(a.entitlement).."|"..tostring(a.voucher)end
- local function headSum(h)
-  return P.Checksum(table.concat({P.Checksum(h.blob),h.access,P.Canonical(h.actions),P.Canonical(h.authority),tostring(h.ledger),tostring(h.members),tostring(h.count),tostring(h.shared),P.Canonical(h.summary)},"\n"))
+ local function headSum(h,step)
+  return P.Checksum(table.concat({P.Checksum(h.blob,step),h.access,P.Canonical(h.actions),P.Canonical(h.authority),tostring(h.ledger),tostring(h.members),tostring(h.count),tostring(h.shared),P.Canonical(h.summary)},"\n"))
  end
  local function index()
   eventById,ledgerById={}, {};C.actions,C.memberEvents,C.authorityActions={}, {}, {}
@@ -930,13 +975,13 @@ function P.New(env)
  local function pack(yield)
   if packed then return packed end
   local list=events
-  if shared then list={};for _,e in ipairs(events)do if e.order~=2 then list[#list+1]=e end end end
+  if shared then list={};for i,e in ipairs(events)do if e.order~=2 then list[#list+1]=e end;if yield and i%256==0 then yield()end end end
   -- Every alias in the state comes from a bank event that is held anyway. When
   -- that is exactly true they are left out and put back on waking.
   local derived,same={},true
-  for _,e in ipairs(events)do if e.order==2 then
+  for i,e in ipairs(events)do if e.order==2 then
    if e.aliases then for alias in pairs(e.aliases)do derived[alias]=e.id end else derived[e.id]=e.id end
-  end end
+  end;if yield and i%256==0 then yield()end end
   for alias,id in pairs(state.aliases)do if derived[alias]~=id then same=false;break end end
   if same then for alias in pairs(derived)do if state.aliases[alias]==nil then same=false;break end end end
   derived=nil
@@ -962,7 +1007,7 @@ function P.New(env)
   for id,a in pairs(C.actions)do actions[id]=actionPrint(a)end
   for id,a in pairs(C.authorityActions)do authority[id]=copy(a)end
   local h={v=2,blob=blob,access=P.Canonical(access),actions=actions,authority=authority,ledger=shared and appliedLedger or nil,members=appliedMembers,count=#events,shared=shared,summary=summary}
-  h.checksum=headSum(h);packed=h;return h
+  h.checksum=headSum(h,yield);packed=h;return h
  end
  function park()
   if cold or busy or loading()or not packed then return false end
@@ -1041,7 +1086,7 @@ function P.New(env)
    dirty()
    enqueue(function()
     if env.records and not next(C.actions)then for id,blob in pairs(env.records())do local ev=env.provenance and env.provenance(id);if ev and ev.entitled then C.Receive(id,blob,ev)end end end
-    rebuild(1)
+    ask(1,"saved cache refused")
    end)
   end
   schedulePark()
@@ -1072,12 +1117,42 @@ function P.New(env)
   for i=#events,lo,-1 do events[i+1]=events[i];step()end;events[lo]=e;eventById[key]=e
   local last=e.order==0 and state.lastSequence[e.author]
   local inversion=last and e.seq<last.seq and e.at>last.at
-  if not existing and first==#events and not inversion then
+  if not existing and first==#events and not inversion and not pendingFirst then
    applyEvent(state,e,access,witness);C.applied=#events;checkpoint(#events)
-  else rebuild(inversion and 1 or first)end
+  else ask(inversion and 1 or first,inversion and "action out of order"or "late event")end
   return true
  end
  function C.Busy()return loading()or busy end
+ -- A user action (a click, a slash command, a page opening) runs the pending
+ -- work now and pays for it; background events never call this. The cache write
+ -- that follows is left for the next frame, so the caller finds the service idle.
+ local flushing=false
+ function C.Flush()
+  if loading()or not busy or flushing then return end
+  -- Bank rows not available yet: nothing can run, readers keep "reconciling".
+  if cold and not wake()then return end
+  flushing=true;settling=false;settleToken=settleToken+1
+  local guard=0
+  while(head<=#queue or pendingFirst)and guard<1000000 do
+   guard=guard+1
+   if head>#queue then queue[#queue+1]=coroutine.create(rebuildPass)end
+   local co=queue[head];local ok,err=coroutine.resume(co);if not ok then flushing=false;error(err)end
+   if coroutine.status(co)=="dead"then head=head+1 end
+  end
+  flushing=false
+  if head<=#queue or pendingFirst then env.after(0,tick);return end
+  local save=cacheDirty;cacheDirty=false
+  finish()
+  if save then env.after(0,C.Save)end
+ end
+ -- Before a user action validates or writes: bring the state back and up to date.
+ local function current()
+  if loading()then return end
+  if not busy then wake()end
+  C.Flush()
+ end
+ -- Record times are whole seconds.
+ local function stamp()return math.floor(env.now())end
  -- Test and /ph mem hook: the tables only this service's closures keep.
  function C.MemoryOwners()return {["Points: bank and points events"]=events,["Points: live balances and statements"]=state or {},["Points: event index"]=eventById,["Points: ledger index"]=ledgerById,["Points: bank scan evidence"]=C.evidence}end
  function C.Parked()return cold~=nil,cold and #cold.blob or 0 end
@@ -1182,13 +1257,14 @@ function P.New(env)
    if authority then C.authorityActions[id]=a;C.AuthorityChanged()end
    local changed,existing=insert(a)
    if not changed then C.actions[id]=existing;if authority then C.authorityActions[id]=existing;C.AuthorityChanged()end
-   elseif authority then access=C.EffectiveAccess(env.access());rebuild(1)
-   elseif a.type=="itemkind"then checkpoints={};rebuild(1)end
+   elseif authority then access=C.EffectiveAccess(env.access());ask(1,"officer setting")
+   elseif a.type=="itemkind"then checkpoints={};ask(1,"item class")end
    if a.type=="itemcategory"or a.type=="categorydiscount"then for _,entry in pairs(ledgerById)do if entry.item then C.ResolveItem(entry.item)end end end
   end)
  end
  function C.Emit(kind,payload)
   if loading()then return false,"Loading guild…"end
+  current()
   if busy or not wake()or busy then return false,"reconciling"end
   if (kind=="access"or kind=="start")and not P.IsAdmin(C.EffectiveAccess(env.access()),env.me)then C.counters.rejected=C.counters.rejected+1;return false,"Admin or Guild Master required"end
   if not P.Access(C.EffectiveAccess(env.access()),env.me).officer then return false,"officer access required"end
@@ -1205,7 +1281,7 @@ function P.New(env)
    payload.member=r and r.member or (payload.amount==0 and ""or nil)
    if not payload.member then return false,"choose a guild member for review credit"end
   end
-  local a={author=env.me,seq=saved.serial+1,at=env.now(),type=kind,payload=payload}
+  local a={author=env.me,seq=saved.serial+1,at=stamp(),type=kind,payload=payload}
   local blob=P.Encode(a);if not blob then return false,"invalid action or required reason"end
   local id=a.author..":"..a.seq
   local wire=ns.Protocol.Encode({v=ns.Protocol.MAJOR,t="DATA",s=env.me,d="points",p={scope=env.guild(),set={id,blob}}})
@@ -1232,7 +1308,7 @@ function P.New(env)
    return
   end
   comparedAccess=nil
-  access=nextAccess;enqueue(function()while not wake()do step()end;dirty();rebuild(1)end)
+  access=nextAccess;ask(1,"roster or access change")
  end
  -- Only an officer publishes item classification. Other clients wait for that fact.
  local resolving={};local resolutionQueue={};local resolutionScheduled=false
@@ -1291,7 +1367,7 @@ function P.New(env)
    for key in pairs(ledgerById)do if not nextLedger[key]then changed=true end;step()end
    if not changed and not evidenceChanged then return end
    C.evidence=deep(evidence or {});dirty()
-   if not changed then if witnessFirst then rebuild(witnessFirst)end;return end
+   if not changed then if witnessFirst then ask(witnessFirst,"bank scan")end;return end
    local nextEvents={}
    for _,e in ipairs(events)do if e.order~=2 then nextEvents[#nextEvents+1]=e end;step()end
    for _,e in pairs(nextLedger)do nextEvents[#nextEvents+1]=e;step()end
@@ -1302,8 +1378,8 @@ function P.New(env)
    local append=first==#events+1
    local oldCount=#events;events=nextEvents;ledgerById=nextLedger;eventById={}
    for i,e in ipairs(events)do eventById[e.order..":"..e.id]=e;step()end
-   if append then for i=oldCount+1,#events do applyEvent(state,events[i],access,witness);C.applied=i;checkpoint(i);step()end
-   else rebuild(first)end
+   if append and not pendingFirst then for i=oldCount+1,#events do applyEvent(state,events[i],access,witness);C.applied=i;checkpoint(i);step()end
+   else ask(first,"bank rows")end
   end
  end
  -- The ordinary per-member dataset holds an append-only *member-owned* operation
@@ -1339,7 +1415,7 @@ function P.New(env)
    end
    local first=#events+1
    for i=#events,1,-1 do local e=events[i];if e.order==1 and not nextEvents[e.id]then first=math.min(first,i);eventById["1:"..e.id]=nil;table.remove(events,i);dirty()end;step()end
-   C.memberEvents=nextEvents;if first<=#events then rebuild(first)end
+   C.memberEvents=nextEvents;if first<=#events then ask(first,"member requests")end
    -- A list refused now (a record dated ahead of this client) is read again next time.
    local applied=clean and print or nil
    if appliedMembers~=applied then appliedMembers=applied;dirty()end
@@ -1347,6 +1423,7 @@ function P.New(env)
  end
  function C.File(item,quantity)
   if loading()then return false,"Loading guild…"end
+  current()
   if busy or not wake()or busy then return false,"reconciling"end
   if state.start==0 or env.now()<state.start then return false,"not started"end
   if not access.roster[env.me]then return false,"not in guild roster"end
@@ -1354,14 +1431,15 @@ function P.New(env)
   local q,why=P.Price(state.rules,item,quantity,env.now());if not q or not q.eligible then return false,why or "not a reward"end
   local preview=previewState(state);local id=saved.memberOwner..":r"..(saved.memberSerial+1)
   local ok,err=request(preview,id,env.me,item,quantity,env.now(),q.price,q.normal,false,{at=env.now(),id=id});if not ok then return false,err end
-  local line=table.concat({saved.memberSerial+1,env.now(),"file",item,quantity},"|")
+  local line=table.concat({saved.memberSerial+1,stamp(),"file",item,quantity},"|")
   if #saved.memberBlob+#line+1>32768 then return false,"member request history full"end
   saved.memberSerial=saved.memberSerial+1;saved.memberBlob=saved.memberBlob..(saved.memberBlob~=""and "\n"or "")..line;env.refreshRequests();return true,id,q
  end
  function C.CancelOwn(id)
+  current()
   if busy or not wake()or busy then return false,"reconciling"end
   local r=state.requests[id];if not r or r.member~=env.me or r.status~="open"then return false,"only own open request"end
-  local line=table.concat({saved.memberSerial+1,env.now(),"cancel",id},"|")
+  local line=table.concat({saved.memberSerial+1,stamp(),"cancel",id},"|")
   if #saved.memberBlob+#line+1>32768 then return false,"member request history full"end
   saved.memberSerial=saved.memberSerial+1;saved.memberBlob=saved.memberBlob.."\n"..line;env.refreshRequests();return true,saved.memberOwner..":r"..saved.memberSerial
  end

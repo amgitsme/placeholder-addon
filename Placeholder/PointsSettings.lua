@@ -1,6 +1,7 @@
 -- Guided points settings. Choices stay local until the visible save button is pressed.
 local _,ns=...
 local CreateFrame=ns.Errors.CreateFrame
+local C_Timer=ns.Errors.Timer
 local UI,W,T,P,G=ns.UI,ns.Widgets,ns.Theme,ns.Points,ns.PointsGuide
 local S=T.s
 local Q={};ns.PointsSettings=Q
@@ -214,9 +215,11 @@ function Q.Poll(box)
   end
  else W.SetResult(box.message,"Saving… "..(job.plan[job.index]and job.plan[job.index].title or "Finishing"))end
  Q.Draw(box)
- if not job.done and not job.failed then C_Timer.After(T.motion.guidePoll,function()Q.Poll(box)end)end
+ if not job.done and not job.failed then C_Timer.After(T.motion.guidePoll,function()if ns.Errors.measuring then ns.Errors.Label("timer points setup save")end;Q.Poll(box)end)end
 end
 function Q.Save(box,turnOn)
+ local c=ns.PointsClient
+ if c and c.Busy and c.Flush and c.Busy()then c.Flush();Q.Draw(box)end
  if box.primary.disabled or not Q.Ready(box)then return end
  local retry=false
  if box.job and box.job.failed then
@@ -226,7 +229,7 @@ function Q.Save(box,turnOn)
  local s=ns.PointsClient.State()
  if turnOn and s.start==S.zero and not box.confirmUntil and not retry then
   box.confirmUntil=GetTime()+T.motion.guideConfirm;Q.Draw(box)
-  C_Timer.After(T.motion.guideConfirm,function()if box.confirmUntil and GetTime()>=box.confirmUntil then box.confirmUntil=nil;Q.Draw(box)end end);return
+  C_Timer.After(T.motion.guideConfirm,function()if ns.Errors.measuring then ns.Errors.Label("timer points setup confirm")end;if box.confirmUntil and GetTime()>=box.confirmUntil then box.confirmUntil=nil;Q.Draw(box)end end);return
  end
  box.confirmUntil=nil
  local plan,why=G.Plan(box.choices,ns.PointsAccess(),s,turnOn,GetServerTime())
