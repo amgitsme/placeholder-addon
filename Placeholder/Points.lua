@@ -269,12 +269,10 @@ local function newState(start)
  return {start=start or 0,rules=P.DefaultRules(),balances={},statements={},requests={},expiry={},reviews={},audit={},deposits={},aliases={},weekly={},requestWeekly={},lastSequence={},seenActions={},rejected=0,values={}}
 end
 -- Per-state mutation journals are runtime-only (never SavedVariables/functions).
-local journals=setmetatable({},{__mode="k"})
 local steppers=setmetatable({},{__mode="k"})
 local function maybeStep(s)local fn=steppers[s];if fn then fn()end end
-local function touch(s,path,value)local journal=journals[s];if journal then journal(path,value)end end
 local function account(s,n)
- if not s.balances[n]then s.balances[n]={name=n,balance=0,held=0,available=0,earned=0,spent=0,overdrawn=false};s.statements[n]={};touch(s,"statements/"..n.."/@",0);touch(s,"balances/"..n,s.balances[n])end
+ if not s.balances[n]then s.balances[n]={name=n,balance=0,held=0,available=0,earned=0,spent=0,overdrawn=false};s.statements[n]={};  end
  return s.balances[n]
 end
 local function statement(s,n,kind,delta,hold,e,extra)
@@ -285,10 +283,10 @@ local function statement(s,n,kind,delta,hold,e,extra)
  local r={kind=kind,delta=delta,hold=hold,balance=b.balance,held=b.held,available=b.available,at=e.at,id=e.id}
  for k,v in pairs(extra or {})do r[k]=v end
  s.statements[n][#s.statements[n]+1]=r
- touch(s,"balances/"..n,b);touch(s,"statements/"..n.."/"..#s.statements[n],r);touch(s,"statements/"..n.."/@",#s.statements[n])
+    
 end
 local function release(s,r,status,e)
- statement(s,r.member,status,0,-r.held,e);if r.weeklyKey then s.requestWeekly[r.weeklyKey]=math.max(0,(s.requestWeekly[r.weeklyKey]or 0)-(r.quantity-r.fulfilled));touch(s,"requestWeekly/"..r.weeklyKey,s.requestWeekly[r.weeklyKey])end;r.held=0;r.status=status;r.closedAt=e.at;touch(s,"requests/"..r.id,r)
+ statement(s,r.member,status,0,-r.held,e);if r.weeklyKey then s.requestWeekly[r.weeklyKey]=math.max(0,(s.requestWeekly[r.weeklyKey]or 0)-(r.quantity-r.fulfilled)); end;r.held=0;r.status=status;r.closedAt=e.at; 
 end
 local function fulfil(s,r,quantity,e)
  local q=math.min(quantity,r.quantity-r.fulfilled);if q<=0 then return 0 end
@@ -297,28 +295,28 @@ local function fulfil(s,r,quantity,e)
  r.fulfilled=r.fulfilled+q;r.held=r.held-amount
  local normal=math.floor(r.normal*r.fulfilled/r.quantity)-math.floor(r.normal*(r.fulfilled-q)/r.quantity)
  statement(s,r.member,"spend",-amount,-amount,e,{request=r.id,quantity=q,normal=normal,discount=normal-amount,price=amount})
- if r.fulfilled==r.quantity then r.status="fulfilled";r.closedAt=e.at end;touch(s,"requests/"..r.id,r)
+ if r.fulfilled==r.quantity then r.status="fulfilled";r.closedAt=e.at end; 
  return q
 end
 local function expiryBefore(a,b)return a.at<b.at or a.at==b.at and a.id<b.id end
 local function expiryPush(s,r)
  if s.__preview then return end
  local h=s.expiry;local node={id=r.id,at=r.expires};local i=#h+1
- while i>1 do local parent=math.floor(i/2);if not expiryBefore(node,h[parent])then break end;h[i]=h[parent];touch(s,"expiry/"..i,h[i]);i=parent end
- h[i]=node;touch(s,"expiry/"..i,node);touch(s,"expiry/@",#h)
+ while i>1 do local parent=math.floor(i/2);if not expiryBefore(node,h[parent])then break end;h[i]=h[parent]; i=parent end
+ h[i]=node;  
 end
 local function expiryPop(s)
- local h=s.expiry;local first,last=h[1],h[#h];local old=#h;h[old]=nil;touch(s,"expiry/"..old,nil)
+ local h=s.expiry;local first,last=h[1],h[#h];local old=#h;h[old]=nil; 
  if old>1 then
   local i=1
   while i*2<=#h do
    local child=i*2;if child+1<=#h and expiryBefore(h[child+1],h[child])then child=child+1 end
    if not expiryBefore(h[child],last)then break end
-   h[i]=h[child];touch(s,"expiry/"..i,h[i]);i=child
+   h[i]=h[child]; i=child
   end
-  h[i]=last;touch(s,"expiry/"..i,last)
+  h[i]=last; 
  end
- touch(s,"expiry/@",#h);return first
+  return first
 end
 local function expire(s,at,e)
  while s.expiry[1]and s.expiry[1].at<=at do
@@ -329,7 +327,7 @@ local function expire(s,at,e)
 end
 local function review(s,e,kind)
  local id=e.id..":"..kind
- s.reviews[id]=s.reviews[id]or {id=id,entry=e.id,kind=kind,member=e.who,at=e.at,status="open"};touch(s,"reviews/"..id,s.reviews[id])
+ s.reviews[id]=s.reviews[id]or {id=id,entry=e.id,kind=kind,member=e.who,at=e.at,status="open"}; 
 end
 local function request(s,id,member,item,quantity,at,price,normal,granted,e)
  if s.requests[id]then return false,"duplicate request"end
@@ -340,9 +338,9 @@ local function request(s,id,member,item,quantity,at,price,normal,granted,e)
  local week=math.floor(at/P.WEEK);local _,_,rk=P.ItemRule(s.rules,item,true);local key=member..":"..(rk and rk:match("^kind:")and rk or item)..":"..week
  local used=s.requestWeekly[key]or 0;local limit=P.ItemRule(s.rules,item,true).limit
  if limit>0 and used+quantity>limit then return false,"weekly reward limit"end
- s.requestWeekly[key]=used+quantity;touch(s,"requestWeekly/"..key,s.requestWeekly[key])
+ s.requestWeekly[key]=used+quantity; 
  local r={weeklyKey=key,id=id,member=member,item=item,quantity=quantity,at=at,expires=at+s.rules.expiry,price=price,normal=normal,held=price,fulfilled=0,status=granted and "approved"or "open",granted=granted or false}
- s.requests[id]=r;expiryPush(s,r);touch(s,"requests/"..id,r);statement(s,member,"hold",0,price,e,{request=id,normal=normal,discount=normal-price,price=price});return true
+ s.requests[id]=r;expiryPush(s,r); statement(s,member,"hold",0,price,e,{request=id,normal=normal,discount=normal-price,price=price});return true
 end
 local configActions={categorydiscount=true,itemcategory=true,itemkind=true,rules=true,wanted=true,reward=true,remove=true,categories=true,discount=true,sale=true}
 local function reduceAction(s,a,access)
@@ -351,19 +349,19 @@ local function reduceAction(s,a,access)
   if a.entitlement~="guild master"and a.entitlement~="built-in admin"then return false,"admin or Guild Master required"end
   if k=="access"then return true end
   if p.start==0 or p.start>a.at then return false,"invalid start moment"end
-  s.start=s.start==0 and p.start or math.min(s.start,p.start);touch(s,"state/start",s.start);return true
+  s.start=s.start==0 and p.start or math.min(s.start,p.start); return true
  end
  if not configActions[k]and(s.start==0 or a.at<s.start)then return false,"not started"end
  if k=="itemkind"then return true
- elseif k=="categorydiscount"then local key=P.CategoryKey(p.class,p.subclass);s.rules.categoryDiscounts[key]=copy(p);s.rules.categoryDiscounts[key].reason=nil;touch(s,"rules/categoryDiscounts",s.rules.categoryDiscounts)
- elseif k=="itemcategory"then local key=P.CategoryKey(p.class,p.subclass);local r=copy(p);r.reason=nil;s.rules.itemCategories[key]=r;touch(s,"rules/itemCategories",s.rules.itemCategories)
- elseif k=="rules"then for _,key in ipairs({"gold","itemDefault","takeback","expiry"})do s.rules[key]=p[key];touch(s,"rules/"..key,p[key])end
- elseif k=="remove"then s.rules[p.list][p.item]=nil;touch(s,"rules/"..p.list.."/"..p.item,nil)
- elseif k=="wanted"then s.rules.wanted[p.item]={points=p.points,cap=p.cap};touch(s,"rules/wanted/"..p.item,s.rules.wanted[p.item])
- elseif k=="reward"then s.rules.rewards[p.item]={cost=p.cost,limit=p.limit};touch(s,"rules/rewards/"..p.item,s.rules.rewards[p.item])
- elseif k=="categories"then s.rules.categories=split(p.categories,",");touch(s,"rules/categories",s.rules.categories)
- elseif k=="discount"then s.rules.discounts[p.item]={mode=p.mode,value=p.value,ends=p.ends};touch(s,"rules/discounts/"..p.item,s.rules.discounts[p.item])
- elseif k=="sale"then s.rules.sale={value=p.value,ends=p.ends};touch(s,"rules/sale",s.rules.sale)
+ elseif k=="categorydiscount"then local key=P.CategoryKey(p.class,p.subclass);s.rules.categoryDiscounts[key]=copy(p);s.rules.categoryDiscounts[key].reason=nil; 
+ elseif k=="itemcategory"then local key=P.CategoryKey(p.class,p.subclass);local r=copy(p);r.reason=nil;s.rules.itemCategories[key]=r; 
+ elseif k=="rules"then for _,key in ipairs({"gold","itemDefault","takeback","expiry"})do s.rules[key]=p[key]; end
+ elseif k=="remove"then s.rules[p.list][p.item]=nil; 
+ elseif k=="wanted"then s.rules.wanted[p.item]={points=p.points,cap=p.cap}; 
+ elseif k=="reward"then s.rules.rewards[p.item]={cost=p.cost,limit=p.limit}; 
+ elseif k=="categories"then s.rules.categories=split(p.categories,","); 
+ elseif k=="discount"then s.rules.discounts[p.item]={mode=p.mode,value=p.value,ends=p.ends}; 
+ elseif k=="sale"then s.rules.sale={value=p.value,ends=p.ends}; 
  elseif k=="adjust"then
   local found=false;for _,v in ipairs(s.rules.categories)do if v==p.category then found=true end end
   if not found then return false,"unknown category"end
@@ -374,8 +372,8 @@ local function reduceAction(s,a,access)
  elseif k=="confirm"then
   local d=s.deposits[s.aliases[p.entry]or p.entry];if not d then return false,"unknown deposit"end
   a.self=d.member==a.author
-  if not d.confirmed then d.confirmed=true;statement(s,d.member,"earn",d.remainingPoints,0,a,{entry=d.id,reason=p.reason});s.values[d.id]=d.remainingPoints;touch(s,"values/"..d.id,s.values[d.id]);touch(s,"deposits/"..d.id,d)end
-  local r=s.reviews[d.id..":unconfirmed"];if r then r.status="confirmed";touch(s,"reviews/"..r.id,r)end
+  if not d.confirmed then d.confirmed=true;statement(s,d.member,"earn",d.remainingPoints,0,a,{entry=d.id,reason=p.reason});s.values[d.id]=d.remainingPoints;  end
+  local r=s.reviews[d.id..":unconfirmed"];if r then r.status="confirmed"; end
  elseif k=="review"then
   local r=s.reviews[p.entry]
   if not r then local ref,kind=p.entry:match("^(.*):([^:]+)$");local canonical=ref and s.aliases[ref];if canonical then r=s.reviews[canonical..":"..kind]end end
@@ -389,11 +387,11 @@ local function reduceAction(s,a,access)
    local d=s.deposits[r.entry];if not d then return false,"unknown deposit"end
    if member and member~=d.member then return false,"deposit review credit belongs to depositor"end
    local delta=p.amount-(s.values[d.id]or 0)
-   if delta~=0 then statement(s,d.member,"adjustment",delta,0,a,{reason=p.reason,entry=r.entry});local b=account(s,d.member);b.earned=b.earned+delta;touch(s,"balances/"..d.member,b)end
+   if delta~=0 then statement(s,d.member,"adjustment",delta,0,a,{reason=p.reason,entry=r.entry});local b=account(s,d.member);b.earned=b.earned+delta; end
    d.confirmed=true;d.remainingPoints=p.amount;d.basisPoints=p.amount;d.basisCount=d.remaining;d.basisTaken=0
-   s.values[d.id]=p.amount;touch(s,"deposits/"..d.id,d);touch(s,"values/"..d.id,p.amount)
+   s.values[d.id]=p.amount;  
   elseif p.amount>0 then statement(s,member,"adjustment",p.amount,0,a,{reason=p.reason,entry=r.entry})end
-  r.status=p.amount>0 and "credited"or "dismissed";r.reason=p.reason;touch(s,"reviews/"..r.id,r)
+  r.status=p.amount>0 and "credited"or "dismissed";r.reason=p.reason; 
  elseif k=="grant"then
   local quote=P.Price(s.rules,p.item,p.quantity,a.at);if not quote then return false,"not a reward"end
   if p.price>quote.normal then return false,"grant price exceeds normal cost"end
@@ -431,12 +429,12 @@ local function reduceAction(s,a,access)
   elseif k=="cancel"then if r.status~="open"and r.status~="approved"then return false,"request closed"end;release(s,r,"cancelled",a);r.reason=p.reason
   elseif k=="handover"then if r.status~="approved"then return false,"not approved"end;if p.quantity>r.quantity-r.fulfilled then return false,"quantity exceeds remaining"end;fulfil(s,r,p.quantity,a)
   else return false,"unknown action"end
-  touch(s,"requests/"..r.id,r)
+   
  end
  return true
 end
 local function reduceLedger(s,e,access,witness)
- for alias in pairs(e.aliases or {[e.id]=true})do s.aliases[alias]=e.id;touch(s,"aliases/"..alias,e.id)end
+ for alias in pairs(e.aliases or {[e.id]=true})do s.aliases[alias]=e.id; end
  if s.start==0 or e.at<s.start then return end
  if e.lo and e.lo<s.start then review(s,e,"start boundary uncertain");return end
  if e.gap then review(s,e,"gap");return end
@@ -447,12 +445,12 @@ local function reduceLedger(s,e,access,witness)
   local facts=(s.rules.itemKinds or {})[e.item]
   if not e.copper and not rule and next(s.rules.itemCategories or {})and not facts then review(s,e,"item kind pending");return end
   if facts and facts.class==255 then review(s,e,"item kind unavailable")end
-  if rule and rule.cap>0 then local key=e.who..":"..(ruleKey and ruleKey:match("^kind:")and ruleKey or e.item)..":"..math.floor(e.at/P.WEEK);local used=s.weekly[key]or 0;count=math.min(count,math.max(0,rule.cap-used));s.weekly[key]=used+count;touch(s,"weekly/"..key,s.weekly[key])end
+  if rule and rule.cap>0 then local key=e.who..":"..(ruleKey and ruleKey:match("^kind:")and ruleKey or e.item)..":"..math.floor(e.at/P.WEEK);local used=s.weekly[key]or 0;count=math.min(count,math.max(0,rule.cap-used));s.weekly[key]=used+count; end
   local value=P.DepositValue(s.rules,e.item,count,e.copper)
   local confirmed=witness(e)
   local d={basisPoints=value,basisCount=e.count or 0,basisTaken=0,aliases=copy(e.aliases),id=e.id,member=e.who,item=e.item,count=e.count or 0,remaining=e.count or 0,points=value,remainingPoints=value,at=e.at,window=s.rules.takeback,confirmed=not not confirmed}
-  s.deposits[e.id]=d;s.values[e.id]=confirmed and value or 0;touch(s,"deposits/"..e.id,d);touch(s,"values/"..e.id,s.values[e.id])
-  review(s,e,"unconfirmed");if confirmed then statement(s,e.who,"earn",value,0,e,{entry=e.id});local r=s.reviews[e.id..":unconfirmed"];r.status="confirmed";touch(s,"reviews/"..r.id,r)end
+  s.deposits[e.id]=d;s.values[e.id]=confirmed and value or 0;  
+  review(s,e,"unconfirmed");if confirmed then statement(s,e.who,"earn",value,0,e,{entry=e.id});local r=s.reviews[e.id..":unconfirmed"];r.status="confirmed"; end
  elseif e.kind=="withdraw"and not e.copper then
   if not witness(e,true)then review(s,e,"unconfirmed withdrawal");return end
   local remaining=e.count
@@ -469,8 +467,8 @@ local function reduceLedger(s,e,access,witness)
     local q=math.min(remaining,d.remaining);local points=math.floor(d.basisPoints*(d.basisTaken+q)/d.basisCount)-math.floor(d.basisPoints*d.basisTaken/d.basisCount)
     d.basisTaken=d.basisTaken+q
     d.remaining=d.remaining-q;d.remainingPoints=d.remainingPoints-points;remaining=remaining-q
-    if d.confirmed then statement(s,e.who,"reversal",-points,0,e,{entry=d.id});s.values[d.id]=s.values[d.id]-points;touch(s,"values/"..d.id,s.values[d.id])end
-    touch(s,"deposits/"..d.id,d)
+    if d.confirmed then statement(s,e.who,"reversal",-points,0,e,{entry=d.id});s.values[d.id]=s.values[d.id]-points; end
+     
     if remaining==0 then break end
    end
   end
@@ -498,14 +496,14 @@ local function applyEvent(s,e,access,witness)
    local ok,why
    if e.invalidSequence then ok,why=false,"out of sequence"
    elseif s.seenActions[e.id]then ok,why=false,"replayed action"else ok,why=reduceAction(s,e,access)end
-   s.seenActions[e.id]=true;touch(s,"seenActions/"..e.id,true)
-   if not last or e.seq>last.seq then s.lastSequence[e.author]={seq=e.seq,at=e.at};touch(s,"lastSequence/"..e.author,s.lastSequence[e.author])end
+   s.seenActions[e.id]=true; 
+   if not last or e.seq>last.seq then s.lastSequence[e.author]={seq=e.seq,at=e.at}; end
    local row={ordinal=#s.audit+1,id=e.id,authorName=e.author,author=e.voucher and (e.author.." per "..e.voucher)or e.author,voucher=e.voucher,at=e.at,type=e.type,payload=copy(e.payload),self=not not e.self,accepted=not not ok,reason=why}
-   s.audit[#s.audit+1]=row;touch(s,"audit/"..#s.audit,row);touch(s,"audit/@",#s.audit);if not ok then s.rejected=s.rejected+1;touch(s,"state/rejected",s.rejected)end
+   s.audit[#s.audit+1]=row;  if not ok then s.rejected=s.rejected+1; end
   elseif e.order==1 then
    if s.start>0 and e.at>=s.start and access.roster[e.member]then
-    if e.type=="file"then local q=P.Price(s.rules,e.item,e.quantity,e.at);if q and q.eligible then local ok=request(s,e.id,e.member,e.item,e.quantity,e.at,q.price,q.normal,false,e);if not ok then s.rejected=s.rejected+1;touch(s,"state/rejected",s.rejected)end end
-    elseif e.type=="cancel"then local r=s.requests[e.request];if r and r.member==e.member and r.status=="open"then release(s,r,"cancelled",e)else s.rejected=s.rejected+1;touch(s,"state/rejected",s.rejected)end end
+    if e.type=="file"then local q=P.Price(s.rules,e.item,e.quantity,e.at);if q and q.eligible then local ok=request(s,e.id,e.member,e.item,e.quantity,e.at,q.price,q.normal,false,e);if not ok then s.rejected=s.rejected+1; end end
+    elseif e.type=="cancel"then local r=s.requests[e.request];if r and r.member==e.member and r.status=="open"then release(s,r,"cancelled",e)else s.rejected=s.rejected+1; end end
    end
   else reduceLedger(s,e,access,witness or function()return false end)end
 end
@@ -706,20 +704,181 @@ function P.Witness(entry,scanEvidence,access,allowOwn,step)
  end
  return false
 end
+-- One table as one compact string, and back. A parked string costs a fraction of
+-- the same data held as live tables. Records that share a set of field names are
+-- written through one constructor per set, so a field name is stored once.
+-- Returns nil for anything that would not round-trip; the caller keeps the table.
+local reserved={["and"]=true,["break"]=true,["do"]=true,["else"]=true,["elseif"]=true,["end"]=true,["false"]=true,["for"]=true,["function"]=true,["if"]=true,["in"]=true,["local"]=true,["nil"]=true,["not"]=true,["or"]=true,["repeat"]=true,["return"]=true,["then"]=true,["true"]=true,["until"]=true,["while"]=true}
+local function identifier(k)return type(k)=="string"and k:match("^[%a_][%w_]*$")~=nil and not reserved[k]end
+local compile=loadstring or load
+P.PACK_SHAPES=150
+function P.Pack(value,step)
+ local out,n,ok,work={},0,true,0
+ local shapes,shapeList,scratch={}, {}, {}
+ local function put(text)n=n+1;out[n]=text end
+ local function tick()if step then work=work+1;if work%64==0 then step()end end end
+ local pack
+ local function scalar(v)
+  local t=type(v)
+  if t=="string"then put(("%q"):format(v))
+  elseif t=="number"then if v~=v or v==math.huge or v==-math.huge then ok=false else put(("%.17g"):format(v))end
+  elseif t=="boolean"then put(v and "true"or "false")
+  else ok=false end
+ end
+ -- A record: at least two fields, every key a plain field name, no array part.
+ local function shapeOf(v)
+  local count=0
+  for k in pairs(v)do if not identifier(k)then return nil end;count=count+1;scratch[count]=k end
+  if count<2 or count>40 then return nil end
+  for i=count+1,#scratch do scratch[i]=nil end
+  table.sort(scratch)
+  local key=table.concat(scratch,",",1,count)
+  local shape=shapes[key]
+  if not shape then
+   if #shapeList>=P.PACK_SHAPES then return nil end
+   local fields={};for i=1,count do fields[i]=scratch[i]end
+   shape={name="f"..(#shapeList+1),fields=fields};shapes[key]=shape;shapeList[#shapeList+1]=shape
+  end
+  return shape
+ end
+ -- A set of names that share a prefix ending in a colon (scan sightings,
+ -- action ids): the prefix once, then each remainder.
+ local usesSets=false
+ local function setOf(v)
+  local count=0
+  for k,x in pairs(v)do
+   if x~=true or type(k)~="string"or not k:find(":",1,true)then return false end
+   count=count+1;scratch[count]=k
+   if count>120 then return false end
+  end
+  if count==0 then return false end
+  for i=count+1,#scratch do scratch[i]=nil end
+  table.sort(scratch)
+  put("S(");local last
+  for i=1,count do
+   local prefix,rest=scratch[i]:match("^(.*:)([^:]*)$")
+   if prefix~=last then put(("%q"):format(prefix));put(",");last=prefix end
+   put(("%q"):format(rest));if i<count then put(",")end
+  end
+  put(")");usesSets=true
+  return true
+ end
+ function pack(v,depth)
+  if type(v)~="table"then return scalar(v)end
+  if depth>=60 or getmetatable(v)~=nil then ok=false;return end
+  tick()
+  if setOf(v)then return end
+  local shape=shapeOf(v)
+  if shape then
+   put(shape.name);put("(")
+   for i,field in ipairs(shape.fields)do if i>1 then put(",")end;pack(v[field],depth+1)end
+   put(")");return
+  end
+  put("{")
+  -- The run from 1 with no hole (the length of a table with holes is any border).
+  local count=0;while v[count+1]~=nil do count=count+1 end
+  for i=1,count do pack(v[i],depth+1);put(",")end
+  for k,x in pairs(v)do
+   local kt=type(k)
+   if not(kt=="number"and k>=1 and k<=count and k==math.floor(k))then
+    if identifier(k)then put(k);put("=")
+    elseif kt=="string"or kt=="number"or kt=="boolean"then put("[");scalar(k);put("]=")
+    else ok=false end
+    pack(x,depth+1);put(",")
+   end
+  end
+  put("}")
+ end
+ pack(value,0)
+ if not ok then return nil end
+ local head={}
+ if usesSets then head[1]='local function S(...)local t,o={},"";for i=1,select("#",...)do local v=select(i,...);if v:sub(-1)==":"then o=v else t[o..v]=true end end;return t end\n'end
+ for _,shape in ipairs(shapeList)do
+  local args={};for i=1,#shape.fields do args[i]="a"..i end
+  local body={};for i,field in ipairs(shape.fields)do body[i]=field.."=a"..i end
+  head[#head+1]="local function "..shape.name.."("..table.concat(args,",")..")return{"..table.concat(body,",").."}end\n"
+ end
+ local text=table.concat(head).."return "..table.concat(out)
+ if not compile(text)then return nil end
+ return text
+end
+-- The same plain data, compared in place: nothing is built.
+local function sameData(a,b,depth)
+ if a==b then return true end
+ if type(a)~="table"or type(b)~="table"or depth>40 then return false end
+ local n=0
+ for k,v in pairs(a)do
+  if type(k)=="table"or not sameData(v,b[k],depth+1)then return false end
+  n=n+1
+ end
+ for _ in pairs(b)do n=n-1 end
+ return n==0
+end
+P.SameData=function(a,b)return sameData(a,b,0)end
+function P.Unpack(text)
+ local chunk=type(text)=="string"and compile(text)
+ if not chunk then return nil end
+ local ok,value=pcall(chunk)
+ if ok and type(value)=="table"then return value end
+end
+P.PARK_DELAY=20
+P.PARK_TRIES=6
+-- Work spread across frames stops for this frame after so many milliseconds
+-- (the client's own clock; without one, after FRAME_STEPS steps as before).
+P.FRAME_MS=3
+function P.Clock()return type(debugprofilestop)=="function"and debugprofilestop()or nil end
+-- For /ph mem: the first file and line outside the stores that asked for them.
+function P.Caller()
+ local text=""
+ if type(debugstack)=="function"then text=debugstack(3,12,0)or ""
+ elseif type(debug)=="table"and type(debug.traceback)=="function"then text=debug.traceback("",3)or ""end
+ for file,line in text:gmatch("([%w_]+%.lua)[^:\n]*:(%d+)")do
+  if file~="Points.lua"and file~="BankLedger.lua"and file~="Errors.lua"then return file..":"..line end
+ end
+ return "the addon"
+end
+-- For /ph mem: how often a store was brought back, put away or rebuilt, and the
+-- longest single uninterrupted run of each kind in milliseconds.
+function P.Tally()
+ local T={wakes=0,parks=0,rebuilds=0,longest=0,what=nil,by={}}
+ function T.Add(kind,what,started)
+  T[kind]=(T[kind]or 0)+1
+  T.Time(what,started)
+ end
+ function T.Time(what,started)
+  local now=started and P.Clock()
+  if not now then return end
+  local ran=now-started
+  if ran>(T.by[what]or 0)then T.by[what]=ran end
+  if ran>T.longest then T.longest=ran;T.what=what end
+ end
+ return T
+end
 -- Cooperative live service. Common chronological insertion applies one event;
 -- a late event rebuilds the affected suffix from the preceding checkpoint.
 function P.New(env)
  local function loading()return env.canUse and not env.canUse()end
  local C={actions={},authorityActions={},memberEvents={},evidence={},counters={rejected=0},maxWork=0,applied=0,replayed=0,cacheHits=0}
+ local tally=P.Tally();C.tally=tally
+ local wokenBy,wokenAt,readAt
  env.db.points=env.db.points or {};local saved=env.db.points
  saved.memberOwner=saved.memberOwner or env.requestOwner or env.me
  saved.serial=saved.serial or 0;saved.memberSerial=saved.memberSerial or 0;saved.memberBlob=saved.memberBlob or ""
  local access=P.CombineAccess(env.access(),{});local state=newState(access.tag and access.tag.start or 0)
- local events,eventById,ledgerById={}, {}, {};local checkpoints={};local queue,head,busy={},1,false;local cacheDirty=false;local cacheValid=false;local changes={};local cacheHashes={};local cacheSum=0.0
- local snapshot=setmetatable({},{__mode="v"});local revision,snapshotRevision,snapshotAt=0,-1,-1
+ local events,eventById,ledgerById={}, {}, {};local checkpoints={};local queue,head,busy={},1,false;local cacheDirty=false
+ -- Parked: the whole state and event list is one string (also the saved cache) and
+ -- no table is held. The first reader wakes it; it parks again when nothing reads.
+ local shared=env.ledgerRows~=nil -- bank rows are held once, by the bank ledger
+ local cold,packed,packFailed,appliedLedger,appliedMembers
+ local summary={start=state.start,categories=false}
+ local touched,parkTimer=false,false
+ local idleArms=0
+ local comparedAccess
+ local snapshot=setmetatable({},{__mode="v"});local revision,snapshotRevision,snapshotAt,snapshotDue=0,-1,-1,nil
  local function step()coroutine.yield()end
- local function journal(path,value)changes[path]={value=value}end
- local function attach()journals[state]=journal;steppers[state]=step end
+ local function attach()steppers[state]=step end
+ local function dirty()cacheDirty=true;packed=nil;packFailed=false end
+ local wake,park,schedulePark,rebuild
  attach()
  local function deep(t)
   if type(t)~="table"then return t end
@@ -729,12 +888,15 @@ function P.New(env)
   queue[#queue+1]=coroutine.create(fn);if busy then return end;busy=true
   local function tick()
    local n=0
+   local started,wakes=P.Clock(),tally.wakes
    while n<P.FRAME_STEPS and head<=#queue do
     local co=queue[head];local ok,err=coroutine.resume(co);if not ok then error(err)end
     n=n+1;if coroutine.status(co)=="dead"then head=head+1 end
+    if started and P.Clock()-started>=P.FRAME_MS then break end
    end
+   if tally.wakes==wakes then tally.Time("one step of a rebuild",started)end
    C.maxWork=math.max(C.maxWork,n)
-   if head<=#queue then env.after(0,tick)else queue,head,busy={},1,false;revision=revision+1;if cacheDirty then cacheDirty=false;C.Save()end;if env.changed then env.changed()end end
+   if head<=#queue then env.after(0,tick)else queue,head,busy={},1,false;revision=revision+1;if cacheDirty then cacheDirty=false;C.Save()end;schedulePark();if env.changed then env.changed()end end
   end
   env.after(0,tick)
  end
@@ -744,9 +906,150 @@ function P.New(env)
   -- no checkpoint is required for the ordinary append path.
   if i%4096==0 then checkpoints[i]=deep(state)end
  end
- local function rebuild(first)
-  cacheValid=false;changes={}
-  sequenceCheck(events,step)
+ -- What a saved action record must still say for the cache to stand.
+ local function actionBase(a)return a.at.."|"..a.type.."|"..P.Canonical(a.payload).."|"end
+ local function actionPrint(a)return actionBase(a)..tostring(a.entitlement).."|"..tostring(a.voucher)end
+ local function headSum(h)
+  return P.Checksum(table.concat({P.Checksum(h.blob),h.access,P.Canonical(h.actions),P.Canonical(h.authority),tostring(h.ledger),tostring(h.members),tostring(h.count),tostring(h.shared),P.Canonical(h.summary)},"\n"))
+ end
+ local function index()
+  eventById,ledgerById={}, {};C.actions,C.memberEvents,C.authorityActions={}, {}, {}
+  for _,e in ipairs(events)do
+   eventById[e.order..":"..e.id]=e
+   if e.order==0 then C.actions[e.id]=e;if e.type=="access"or e.type=="start"then C.authorityActions[e.id]=e end
+   elseif e.order==1 then C.memberEvents[e.id]=e else ledgerById["2:"..e.id]=e end
+  end
+  C.AuthorityChanged()
+ end
+ -- What tooltips, bag markers and the notice check need, kept while parked:
+ -- the start, the rules and this character's own balance.
+ local function summarize()
+  summary={start=state.start,categories=next(state.rules.itemCategories or {})~=nil or next(state.rules.categoryDiscounts or {})~=nil,
+   me=env.me,rules=state.rules,own=state.balances[env.me],due=state.expiry[1]and state.expiry[1].at}
+ end
+ local function pack(yield)
+  if packed then return packed end
+  local list=events
+  if shared then list={};for _,e in ipairs(events)do if e.order~=2 then list[#list+1]=e end end end
+  -- Every alias in the state comes from a bank event that is held anyway. When
+  -- that is exactly true they are left out and put back on waking.
+  local derived,same={},true
+  for _,e in ipairs(events)do if e.order==2 then
+   if e.aliases then for alias in pairs(e.aliases)do derived[alias]=e.id end else derived[e.id]=e.id end
+  end end
+  for alias,id in pairs(state.aliases)do if derived[alias]~=id then same=false;break end end
+  if same then for alias in pairs(derived)do if state.aliases[alias]==nil then same=false;break end end end
+  derived=nil
+  local aliases,held=state.aliases,{}
+  if same then
+   state.aliases=nil
+   for id,d in pairs(state.deposits)do
+    local e=ledgerById["2:"..id];local a,b=d.aliases,e and e.aliases
+    local equal=a~=nil and b~=nil
+    if equal and a~=b then
+     for k in pairs(a)do if not b[k]then equal=false;break end end
+     if equal then for k in pairs(b)do if not a[k]then equal=false;break end end end
+    end
+    if equal then held[id]=a;d.aliases=nil end
+   end
+  end
+  local blob=P.Pack({state=state,events=list,evidence=C.evidence,derived=same or nil},yield)
+  state.aliases=aliases
+  for id,a in pairs(held)do state.deposits[id].aliases=a end
+  if not blob then packFailed=true;return nil end
+  summarize()
+  local actions,authority={}, {}
+  for id,a in pairs(C.actions)do actions[id]=actionPrint(a)end
+  for id,a in pairs(C.authorityActions)do authority[id]=copy(a)end
+  local h={v=2,blob=blob,access=P.Canonical(access),actions=actions,authority=authority,ledger=shared and appliedLedger or nil,members=appliedMembers,count=#events,shared=shared,summary=summary}
+  h.checksum=headSum(h);packed=h;return h
+ end
+ function park()
+  if cold or busy or loading()or not packed then return false end
+  cold=packed
+  state=nil;events,eventById,ledgerById,checkpoints={}, {}, {}, {};C.actions,C.memberEvents,C.evidence={}, {}, {};snapshot.state=nil
+  tally.parks=tally.parks+1
+  return true
+ end
+ function schedulePark()
+  if parkTimer or not env.parks then return end
+  parkTimer=true
+  env.after(P.PARK_DELAY,function()
+   parkTimer=false
+   if cold then return end
+   if busy or touched then touched=false;idleArms=0;schedulePark();return end
+   -- Held awake with nothing reading it (the window is open), or not able to
+   -- park yet: try a few more times, then wait for the next use or roster
+   -- update to start the timer again. Never a timer that runs for ever.
+   idleArms=idleArms+1
+   if env.keepAwake and env.keepAwake()then if idleArms<=P.PARK_TRIES then schedulePark()end;return end
+   -- Nothing recorded: nothing to park and no cache to write.
+   if #events==0 and next(C.actions)==nil then return end
+   if park()then return end
+   if packFailed then return end
+   if not packed and not cacheDirty then C.Save()end
+   if idleArms<=P.PARK_TRIES then schedulePark()end
+  end)
+ end
+ -- Bring the parked state back. Bank rows come from the bank ledger, which holds
+ -- them once; a row is referenced as the event unless its member has to be re-read.
+ function wake()
+  if not cold then return true end
+  local started=P.Clock()
+  local rows,print,immutable,evidence
+  if shared then rows,print,immutable,evidence=env.ledgerRows();if not rows then return false end end
+  local data=P.Unpack(cold.blob)
+  local stale=cold.rebuild or not data
+  if not data then
+   -- The parked string is unreadable: start again from the saved records.
+   data={state=newState(access.start or 0),events={},evidence={}};saved.cache=nil;appliedMembers=nil
+  end
+  state,events,C.evidence,checkpoints=data.state,data.events,data.evidence,{}
+  if shared then
+   local ledger={}
+   for _,row in ipairs(rows)do
+    local v=row
+    local resolved,why
+    if row.who~=nil and row.who~=""then resolved,why=member(access,row.who)end
+    if why=="ambiguous"then v={id=row.id,hi=row.hi,kind="unknown"}
+    elseif resolved and resolved~=row.who then v=copy(row);v.who=resolved
+    elseif not immutable then v=copy(row)end
+    v.at=row.hi;v.order=2;ledger[#ledger+1]=v
+   end
+   table.sort(ledger,before)
+   local merged,i,j={},1,1
+   while i<=#events or j<=#ledger do
+    if j>#ledger or i<=#events and not before(ledger[j],events[i])then merged[#merged+1]=events[i];i=i+1 else merged[#merged+1]=ledger[j];j=j+1 end
+   end
+   events=merged
+   if print~=cold.ledger then stale=true;C.evidence=copy(evidence or {})end
+   appliedLedger=print
+  end
+  index()
+  if data.derived then
+   local aliases={}
+   for _,e in ipairs(events)do if e.order==2 then
+    if e.aliases then for alias in pairs(e.aliases)do aliases[alias]=e.id end else aliases[e.id]=e.id end
+   end end
+   state.aliases=aliases
+   for id,d in pairs(state.deposits)do if d.aliases==nil then local e=ledgerById["2:"..id];d.aliases=e and e.aliases end end
+  end
+  attach();cold=nil;touched=true;C.applied=#events
+  wokenBy,wokenAt=P.Caller(),env.now()
+  tally.Add("wakes","a wake",started)
+  if stale then
+   dirty()
+   enqueue(function()
+    if env.records and not next(C.actions)then for id,blob in pairs(env.records())do local ev=env.provenance and env.provenance(id);if ev and ev.entitled then C.Receive(id,blob,ev)end end end
+    rebuild(1)
+   end)
+  end
+  schedulePark()
+  return true
+ end
+ function rebuild(first)
+  tally.rebuilds=tally.rebuilds+1
+  sequenceCheck(events,step);C.AuthorityChanged()
   access=C.EffectiveAccess(env.access())
   local base=0;for i in pairs(checkpoints)do if i<first and i>base then base=i end end
   if base>0 then state=deep(checkpoints[base])else state=newState(access.start or (access.tag and access.tag.start)or 0)end
@@ -757,39 +1060,105 @@ function P.New(env)
   C.applied=#events
  end
  local function insert(e)
-  cacheDirty=true
   local key=e.order..":"..e.id;local existing=eventById[key]
   if existing and e.order==0 then e.self=existing.self;e.invalidSequence=existing.invalidSequence end
-  if existing and P.Canonical(existing)==P.Canonical(e)then return end
+  if existing and P.Canonical(existing)==P.Canonical(e)then return false,existing end
+  dirty()
   local first=#events+1
   if existing then for i,v in ipairs(events)do if v==existing then first=i;table.remove(events,i);break end;step()end end
   local lo,hi=1,#events+1
   while lo<hi do local m=math.floor((lo+hi)/2);if before(events[m],e)then lo=m+1 else hi=m end;step()end
   first=math.min(first,lo)
   for i=#events,lo,-1 do events[i+1]=events[i];step()end;events[lo]=e;eventById[key]=e
-  journal("events/"..lo,e);journal("events/@",#events)
   local last=e.order==0 and state.lastSequence[e.author]
   local inversion=last and e.seq<last.seq and e.at>last.at
   if not existing and first==#events and not inversion then
    applyEvent(state,e,access,witness);C.applied=#events;checkpoint(#events)
   else rebuild(inversion and 1 or first)end
+  return true
  end
  function C.Busy()return loading()or busy end
  -- Test and /ph mem hook: the tables only this service's closures keep.
- function C.MemoryOwners()return {["Points: bank and points events"]=events,["Points: live balances and statements"]=state,["Points: cache checksums"]=cacheHashes,["Points: event index"]=eventById,["Points: ledger index"]=ledgerById,["Points: bank scan evidence"]=C.evidence}end
+ function C.MemoryOwners()return {["Points: bank and points events"]=events,["Points: live balances and statements"]=state or {},["Points: event index"]=eventById,["Points: ledger index"]=ledgerById,["Points: bank scan evidence"]=C.evidence}end
+ function C.Parked()return cold~=nil,cold and #cold.blob or 0 end
+ -- For /ph mem: parked, or awake and why.
+ function C.Status()
+  if cold then return ("parked (%d KB as one text)"):format(math.floor(#cold.blob/1024+.5))end
+  if loading()then return "awake: the guild is still loading"end
+  if busy then return "awake: busy (a rebuild is running)"end
+  if env.keepAwake and env.keepAwake()then return "awake: the window is open"end
+  if not env.parks then return "awake: parking is off"end
+  if #events==0 and next(C.actions)==nil then return "awake: nothing recorded yet, nothing to park"end
+  if packFailed then return "awake: pack failed"end
+  local now=env.now()
+  local by=wokenBy and (" (woken %d s ago by %s)"):format(now-(wokenAt or now),wokenBy)or ""
+  if not packed then return "awake: no cache yet"..by end
+  if readAt then return ("awake: read %d s ago%s"):format(now-readAt,by)end
+  return "awake: not read yet"..by
+ end
+ -- Answers that do not need the state brought back.
+ function C.Start()if state then return state.start end;return summary.start end
+ function C.HasCategories()if state then return next(state.rules.itemCategories or {})~=nil or next(state.rules.categoryDiscounts or {})~=nil end;return summary.categories end
+ function C.LedgerApplied()return appliedLedger end
+ -- The identity of the saved state: the same value means nothing in it changed.
+ function C.Mark()return packed and not cacheDirty and packed.checksum or nil end
+ -- A small read-only view for readers that need only the rules, the start and
+ -- this character's balance. Never brings the parked state back. Nil when a
+ -- request is due to expire or the view is not known: the caller reads State().
+ local lite,liteOf
+ function C.Lite()
+  if loading()or busy then return nil end
+  local now=env.now()
+  if state then
+   local due=state.expiry[1]and state.expiry[1].at
+   if due and now>=due then return nil end
+   if liteOf~=state or lite.start~=state.start or lite.balances[env.me]~=state.balances[env.me]then
+    lite={start=state.start,rules=state.rules,balances={[env.me]=state.balances[env.me]}};liteOf=state
+   end
+   return lite
+  end
+  if type(summary.rules)~="table"or summary.me~=env.me or summary.due and now>=summary.due then return nil end
+  if liteOf~=summary then lite={start=summary.start,rules=summary.rules,balances={[env.me]=summary.own}};liteOf=summary end
+  return lite
+ end
+ -- Called before the bank ledger replaces its rows, while the old rows still exist.
+ function C.Hold()if cold and not busy then wake()end end
  -- One read-only snapshot per state revision and server second. A page refresh
  -- asks for the state some twenty times; each used to be a full copy. The holder
  -- is weak, so a snapshot nobody is showing costs nothing once collected.
  function C.State()
   if loading()then return nil,"loading guild"end;if busy then return nil,"reconciling"end
+  if not wake()or busy then return nil,"reconciling"end
+  touched=true;idleArms=0;schedulePark()
   local now=env.now();local s=snapshot.state
-  if s and snapshotRevision==revision and snapshotAt==now then return s end
+  readAt=now
+  -- Time changes a snapshot only when a request expires: until the next one is
+  -- due, every reader of this revision shares one table.
+  if s and snapshotRevision==revision and now>=snapshotAt and(snapshotAt==now or not snapshotDue or now<snapshotDue)then return s end
   s=copy(state);expire(s,now,{at=now,id="expiry"})
-  snapshot.state=s;snapshotRevision,snapshotAt=revision,now
+  snapshot.state=s;snapshotRevision,snapshotAt,snapshotDue=revision,now,s.expiry[1]and s.expiry[1].at
   return s
  end
  function C.Access()return access end
- function C.EffectiveAccess(base)return P.CombineAccess(base,C.authorityActions)end
+ -- One effective access per roster access and set of officer-setting actions.
+ -- The result is read-only and is its own effective access.
+ local effective,isEffective,authorityRevision=setmetatable({},{__mode="k"}),setmetatable({},{__mode="k"}),0
+ local function authorityChanged()authorityRevision=authorityRevision+1 end
+ C.AuthorityChanged=authorityChanged
+ function C.EffectiveAccess(base)
+  if isEffective[base]==authorityRevision then return base end
+  return P.CombineAccess(base,C.authorityActions)
+ end
+ -- The same, remembered per base table. Only for a caller whose base table is
+ -- never changed in place (the client core holds one per roster state).
+ function C.HeldAccess(base)
+  if isEffective[base]==authorityRevision then return base end
+  local hit=effective[base]
+  if hit and hit.revision==authorityRevision then return hit.access end
+  local out=P.CombineAccess(base,C.authorityActions)
+  effective[base]={revision=authorityRevision,access=out};isEffective[out]=authorityRevision
+  return out
+ end
  function C.Accept(id,blob,now,source)
   local a=P.Decode(id,blob,now);if not a then C.counters.rejected=C.counters.rejected+1;return false end
   local previous=env.provenance and env.provenance(id)
@@ -804,18 +1173,23 @@ function P.New(env)
    local a=P.Decode(id,blob,env.now());if not a or not evidence or not evidence.entitled then return end
    a=eventIdentity(a,C.EffectiveAccess(env.access()));if not a then C.counters.rejected=C.counters.rejected+1;return end
    if ns.Identity.Same(access,a.author,env.me)then saved.serial=math.max(saved.serial,a.seq)end
-   a.entitlement=evidence.entitlement;a.voucher=evidence.voucher;a.order=0;C.actions[id]=a
-   if a.type=="access"or a.type=="start"then
-    C.authorityActions[id]=a
-    insert(a);access=C.EffectiveAccess(env.access());rebuild(1)
-   elseif a.type=="itemkind"then checkpoints={};insert(a);rebuild(1)
-   else insert(a)end
+   a.entitlement=evidence.entitlement;a.voucher=evidence.voucher;a.order=0
+   -- A saved record the parked cache already holds exactly: nothing to do.
+   if cold and cold.actions[id]==actionPrint(a)then return end
+   while not wake()do step()end
+   C.actions[id]=a
+   local authority=a.type=="access"or a.type=="start"
+   if authority then C.authorityActions[id]=a;C.AuthorityChanged()end
+   local changed,existing=insert(a)
+   if not changed then C.actions[id]=existing;if authority then C.authorityActions[id]=existing;C.AuthorityChanged()end
+   elseif authority then access=C.EffectiveAccess(env.access());rebuild(1)
+   elseif a.type=="itemkind"then checkpoints={};rebuild(1)end
    if a.type=="itemcategory"or a.type=="categorydiscount"then for _,entry in pairs(ledgerById)do if entry.item then C.ResolveItem(entry.item)end end end
   end)
  end
  function C.Emit(kind,payload)
   if loading()then return false,"Loading guild…"end
-  if busy then return false,"reconciling"end
+  if busy or not wake()or busy then return false,"reconciling"end
   if (kind=="access"or kind=="start")and not P.IsAdmin(C.EffectiveAccess(env.access()),env.me)then C.counters.rejected=C.counters.rejected+1;return false,"Admin or Guild Master required"end
   if not P.Access(C.EffectiveAccess(env.access()),env.me).officer then return false,"officer access required"end
   payload=copy(payload)
@@ -848,18 +1222,27 @@ function P.New(env)
   return true,id,kind=="grant"and("grant:"..id)or nil
  end
  function C.SetAccess(nextAccess)
+  if not cold then idleArms=0;schedulePark()end
   nextAccess=C.EffectiveAccess(nextAccess)
-  if P.Canonical(access)~=P.Canonical(nextAccess)then access=C.EffectiveAccess(nextAccess);cacheValid=false;enqueue(function()cacheDirty=true;rebuild(1)end)end
+  -- The same read-only table as the one in use or the one last compared.
+  if nextAccess==access or nextAccess==comparedAccess then return end
+  -- Equal content: hold the newer table as the one in use, so one copy stays.
+  if P.SameData(access,nextAccess)then
+   if not busy then access=nextAccess;comparedAccess=nil else comparedAccess=nextAccess end
+   return
+  end
+  comparedAccess=nil
+  access=nextAccess;enqueue(function()while not wake()do step()end;dirty();rebuild(1)end)
  end
  -- Only an officer publishes item classification. Other clients wait for that fact.
  local resolving={};local resolutionQueue={};local resolutionScheduled=false
  function C.ResolveItem(item,failed)
-  if not env.classify or not item or item==0 or not next(state.rules.itemCategories or {})and not next(state.rules.categoryDiscounts or {})then return end
+  if not env.classify or not item or item==0 or not C.HasCategories()then return end
   resolutionQueue[item]=failed==true and "failed"or resolutionQueue[item]or "read"
   if resolutionScheduled then return end;resolutionScheduled=true
   env.after(.1,function()
    resolutionScheduled=false
-   if busy then C.ResolveItem(item,failed);return end
+   if busy or not wake()or busy then C.ResolveItem(item,failed);return end
    if not P.Access(C.EffectiveAccess(env.access()),env.me).officer then resolutionQueue={};return end
    local ids=keys(resolutionQueue)
    for _,id in ipairs(ids)do
@@ -880,9 +1263,18 @@ function P.New(env)
   end)
  end
  function C.ItemLoaded(item)if resolving[item]then C.ResolveItem(item,true)end end
- function C.SetLedger(entries,evidence)
+ function C.SetLedger(entries,evidence,print)
+  -- The same bank records and evidence as the ones already applied.
+  if shared and print~=nil and print==appliedLedger then return end
   for _,e in ipairs(entries)do if e.item then C.ResolveItem(e.item)end end
   enqueue(function()
+   while not wake()do step()end
+   C.ApplyLedger(entries,evidence)
+   if shared and appliedLedger~=print then appliedLedger=print;dirty()end
+  end)
+ end
+ function C.ApplyLedger(entries,evidence)
+  do
    local changedScans={};local evidenceChanged=false
    for id,p in pairs(evidence or {})do if P.Canonical(C.evidence[id])~=P.Canonical(p)then changedScans[id]=true;evidenceChanged=true end;step()end
    for id in pairs(C.evidence)do if not(evidence or {})[id]then changedScans[id]=true;evidenceChanged=true end;step()end
@@ -898,8 +1290,7 @@ function P.New(env)
    end
    for key in pairs(ledgerById)do if not nextLedger[key]then changed=true end;step()end
    if not changed and not evidenceChanged then return end
-   C.evidence=deep(evidence or {});cacheDirty=true
-   for id in pairs(changedScans)do journal("evidence/"..id,C.evidence[id]);step()end
+   C.evidence=deep(evidence or {});dirty()
    if not changed then if witnessFirst then rebuild(witnessFirst)end;return end
    local nextEvents={}
    for _,e in ipairs(events)do if e.order~=2 then nextEvents[#nextEvents+1]=e end;step()end
@@ -910,11 +1301,10 @@ function P.New(env)
    if witnessFirst then first=math.min(first,witnessFirst)end
    local append=first==#events+1
    local oldCount=#events;events=nextEvents;ledgerById=nextLedger;eventById={}
-   for i,e in ipairs(events)do eventById[e.order..":"..e.id]=e;if i>=first then journal("events/"..i,e)end;step()end
-   journal("events/@",#events)
+   for i,e in ipairs(events)do eventById[e.order..":"..e.id]=e;step()end
    if append then for i=oldCount+1,#events do applyEvent(state,events[i],access,witness);C.applied=i;checkpoint(i);step()end
-   else cacheValid=false;rebuild(first)end
-  end)
+   else rebuild(first)end
+  end
  end
  -- The ordinary per-member dataset holds an append-only *member-owned* operation
  -- list. Cancellation is an operation; it cannot cancel an approved request.
@@ -936,19 +1326,28 @@ function P.New(env)
  function C.OwnRequests()return {blob=saved.memberBlob}end
  function C.RequestOwner()return saved.memberOwner end
  function C.RequestRecords(records)
+  -- The same member request records as the ones already applied.
+  local parts={}
+  for _,owner in ipairs(keys(records))do local r=records[owner];parts[#parts+1]=owner.."\n"..tostring(r.identityOwner).."\n"..tostring(r.data and r.data.blob)end
+  local print=#parts..":"..P.Checksum(table.concat(parts,"\n"))
+  if print==appliedMembers then return end
   enqueue(function()
-   local nextEvents={}
+   while not wake()do step()end
+   local nextEvents={};local clean=true
    for _,owner in ipairs(keys(records))do local r=records[owner];local list=memberDecode(r.identityOwner or owner,r.data and r.data.blob,env.now())
-    if list then for _,e in ipairs(list)do nextEvents[e.id]=e;insert(e);step()end else C.counters.rejected=C.counters.rejected+1 end
+    if list then for _,e in ipairs(list)do nextEvents[e.id]=e;insert(e);step()end else clean=false;C.counters.rejected=C.counters.rejected+1 end
    end
    local first=#events+1
-   for i=#events,1,-1 do local e=events[i];if e.order==1 and not nextEvents[e.id]then first=math.min(first,i);eventById["1:"..e.id]=nil;table.remove(events,i)end;step()end
+   for i=#events,1,-1 do local e=events[i];if e.order==1 and not nextEvents[e.id]then first=math.min(first,i);eventById["1:"..e.id]=nil;table.remove(events,i);dirty()end;step()end
    C.memberEvents=nextEvents;if first<=#events then rebuild(first)end
+   -- A list refused now (a record dated ahead of this client) is read again next time.
+   local applied=clean and print or nil
+   if appliedMembers~=applied then appliedMembers=applied;dirty()end
   end)
  end
  function C.File(item,quantity)
   if loading()then return false,"Loading guild…"end
-  if busy then return false,"reconciling"end
+  if busy or not wake()or busy then return false,"reconciling"end
   if state.start==0 or env.now()<state.start then return false,"not started"end
   if not access.roster[env.me]then return false,"not in guild roster"end
   if not integer(quantity,P.REQUEST_MAX)or quantity==0 then return false,"invalid quantity"end
@@ -960,7 +1359,7 @@ function P.New(env)
   saved.memberSerial=saved.memberSerial+1;saved.memberBlob=saved.memberBlob..(saved.memberBlob~=""and "\n"or "")..line;env.refreshRequests();return true,id,q
  end
  function C.CancelOwn(id)
-  if busy then return false,"reconciling"end
+  if busy or not wake()or busy then return false,"reconciling"end
   local r=state.requests[id];if not r or r.member~=env.me or r.status~="open"then return false,"only own open request"end
   local line=table.concat({saved.memberSerial+1,env.now(),"cancel",id},"|")
   if #saved.memberBlob+#line+1>32768 then return false,"member request history full"end
@@ -987,24 +1386,22 @@ function P.New(env)
   for id,p in pairs(candidate.evidence)do emit("evidence/"..id,p)end
  end
  local function partHash(path,value)return value~=nil and P.Checksum(path.."="..P.Canonical(value))or nil end
+ -- The cache is the parked form: one string plus what must still hold for it to
+ -- be trusted. One checksum over all of it, computed when it is written.
  function C.Save()
   enqueue(function()
-   local candidate={state=state,events=events,access=access,evidence=C.evidence}
-   if not cacheValid then
-    cacheHashes,cacheSum={},0.0
-    partitions(candidate,function(path,value)local h=partHash(path,value);cacheHashes[path]=h;cacheSum=(cacheSum+(h or 0))%16777213;step()end)
-   else
-    for path,entry in pairs(changes)do
-     local h=partHash(path,entry.value);cacheSum=(cacheSum-(cacheHashes[path]or 0)+(h or 0))%16777213;cacheHashes[path]=h;step()
-    end
-   end
-   changes={};cacheValid=true;candidate.checksum=cacheSum;saved.cache=candidate
+   -- Nothing recorded: there is nothing to cache, as before.
+   if not cold and #events==0 and next(C.actions)==nil then saved.cache=nil;return end
+   saved.cache=pack(step)
   end)
  end
- function C.LoadCache()
-  enqueue(function()
-   local candidate=saved.cache;if type(candidate)~="table"then return end
+ -- A cache written before 0.11.6: the state and events as tables, a checksum per part.
+ local function loadTables(candidate)
    if type(candidate.state)~="table"or type(candidate.events)~="table"or type(candidate.access)~="table"or type(candidate.evidence)~="table"then saved.cache=nil;return end
+   -- Officer settings made by actions are part of the access the cache was saved under.
+   local authority={}
+   for _,e in ipairs(candidate.events)do if type(e)~="table"then saved.cache=nil;return end;if e.order==0 and(e.type=="access"or e.type=="start")then authority[e.id]=e end;step()end
+   local effective=P.CombineAccess((env.heldAccess or env.access)(),authority)
    if env.records then
     local cached={};for _,e in ipairs(candidate.events)do if e.order==0 then cached[e.id]=e end;step()end
     for id,blob in pairs(env.records())do
@@ -1012,7 +1409,7 @@ function P.New(env)
      local evidence=env.provenance and env.provenance(id)
      local e=cached[id]
      if not a then saved.cache=nil;return end
-     a=eventIdentity(a,access)
+     a=eventIdentity(a,effective)
      if e and (not a or e.at~=a.at or e.type~=a.type or P.Canonical(e.payload)~=P.Canonical(a.payload))then saved.cache=nil;return end
      if evidence and evidence.entitled and not e then saved.cache=nil;return end
      cached[id]=nil;step()
@@ -1025,12 +1422,51 @@ function P.New(env)
    end
    for _,field in ipairs({"wanted","rewards","discounts","categories","itemCategories","itemKinds","categoryDiscounts"})do if type(st.rules[field])~="table"then saved.cache=nil;return end end
    for _,rows in pairs(st.statements)do if type(rows)~="table"then saved.cache=nil;return end;step()end
-   local sum,hashes=0.0,{}
-   partitions(candidate,function(path,value)local h=partHash(path,value);hashes[path]=h;sum=(sum+(h or 0))%16777213;step()end)
-   if candidate.checksum~=sum or P.Canonical(candidate.access)~=P.Canonical(access)then saved.cache=nil;return end
-   state=candidate.state;events=candidate.events;C.evidence=candidate.evidence;attach();cacheHashes,cacheSum,cacheValid=hashes,sum,true;changes={}
-   C.cacheHits=C.cacheHits+1;eventById={};C.applied=#events
-   for _,e in ipairs(events)do eventById[e.order..":"..e.id]=e;if e.order==0 then C.actions[e.id]=e;if e.type=="access"or e.type=="start"then C.authorityActions[e.id]=e end elseif e.order==1 then C.memberEvents[e.id]=e else ledgerById["2:"..e.id]=e end;step()end
+   local sum=0.0
+   partitions(candidate,function(path,value)local h=partHash(path,value);sum=(sum+(h or 0))%16777213;step()end)
+   if candidate.checksum~=sum or P.Canonical(candidate.access)~=P.Canonical(effective)then saved.cache=nil;return end
+   state=candidate.state;events=candidate.events;C.evidence=candidate.evidence;access=effective;attach()
+   C.cacheHits=C.cacheHits+1;C.applied=#events
+   index();summarize()
+   -- Written again in the new form once this queue drains.
+   appliedLedger,appliedMembers=nil,nil;dirty()
+ end
+ function C.LoadCache()
+  enqueue(function()
+   local c=saved.cache;if type(c)~="table"then return end
+   if c.v~=2 then return loadTables(c)end
+   local function reject()saved.cache=nil end
+   if type(c.blob)~="string"or type(c.access)~="string"or type(c.actions)~="table"or type(c.authority)~="table"or type(c.count)~="number"or type(c.summary)~="table"or c.shared~=shared then return reject()end
+   for id,a in pairs(c.authority)do if type(a)~="table"or type(a.payload)~="table"or type(a.at)~="number"or type(a.type)~="string"or c.actions[id]~=actionPrint(a)then return reject()end end
+   if c.checksum~=headSum(c)then return reject()end
+   -- The same effective access on both sides: the roster and Guild Information as
+   -- the server gives them now, with the officer settings the cached actions made.
+   local effective=P.CombineAccess((env.heldAccess or env.access)(),c.authority)
+   if P.Canonical(effective)~=c.access then return reject()end
+   if env.records then
+    local seen={}
+    for id,blob in pairs(env.records())do
+     local a=P.Decode(id,blob,env.now());if not a then return reject()end
+     local evidence=env.provenance and env.provenance(id)
+     local held=c.actions[id]
+     a=eventIdentity(a,effective)
+     if held then
+      if not a then return reject()end
+      local base=actionBase(a)
+      if held:sub(1,#base)~=base then return reject()end
+      if evidence and evidence.entitled and held~=base..tostring(evidence.entitlement).."|"..tostring(evidence.voucher)then return reject()end
+      seen[id]=true
+     elseif evidence and evidence.entitled then return reject()end
+     step()
+    end
+    for id in pairs(c.actions)do if not seen[id]then return reject()end end
+   end
+   if shared and c.ledger~=(env.ledgerPrint and env.ledgerPrint())then return reject()end
+   cold,packed,cacheDirty,packFailed=c,c,false,false
+   appliedLedger,appliedMembers,summary=c.ledger,c.members,c.summary
+   C.authorityActions={};for id,a in pairs(c.authority)do C.authorityActions[id]=a end;C.AuthorityChanged()
+   access=effective;state=nil
+   C.cacheHits=C.cacheHits+1;C.applied=c.count
   end)
  end
  C.LoadCache()

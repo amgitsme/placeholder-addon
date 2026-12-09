@@ -9,14 +9,25 @@ local function section(parent,title,depth)
  W.PanelHeading(panel,title)
  return panel
 end
+-- One handler per row kind; each reads the row's current record from row.record.
+local function catalogueClick(row)
+ local p=row.record;if not p then return end
+ V.state.line=p.line;V.state.recipe=nil;V.state.member=nil;V.Refresh()
+end
+local function recipeClick(row)
+ local entry=row.record
+ if not entry or W.Blocked() or V.InsertLink(entry.details)then return end
+ V.state.recipe=entry.recipeId;V.state.crafter=nil;V.Refresh()
+end
+local function detailClick(row)
+ local entry=row.record;if entry then V.InsertLink(entry.details)end
+end
 local function catalogueRow(row,p)
  row.title:SetText(p.name)
  row.meta:SetText(V.Plural(p.crafters,"crafter").." · "..p.online.." online")
  row:Select(V.state.line==p.line)
  row.tip=p.name.."\n"..row.meta:GetText()
- row:SetScript("OnClick",function()
-  V.state.line=p.line;V.state.recipe=nil;V.state.member=nil;V.Refresh()
- end)
+ row.record=p;row:SetScript("OnClick",catalogueClick)
 end
 local function recipeRow(row,entry)
  if V.state.mode=="Crafters" then
@@ -31,16 +42,13 @@ local function recipeRow(row,entry)
  local item=entry.details.item
  row.tip=table.concat({entry.name,item and item.name or entry.name,
   item and table.concat({item.kind or "",item.slot or ""}," · ") or "",row.meta:GetText()},"\n")
- row:SetScript("OnClick",function()
-  if W.Blocked() or V.InsertLink(entry.details)then return end
-  V.state.recipe=entry.recipeId;V.state.crafter=nil;V.Refresh()
- end)
+ row.record=entry;row:SetScript("OnClick",recipeClick)
 end
 local function detailRow(row,entry)
  V.ItemRow(row,entry.details,entry.name,true)
  row.meta:SetText(V.ItemText(entry.details))
  row.tip=entry.name.."\n"..(entry.details.item and entry.details.item.name or entry.name)
- row:SetScript("OnClick",function()V.InsertLink(entry.details)end)
+ row.record=entry;row:SetScript("OnClick",detailClick)
 end
 local function reagentRow(row,reagent)
  local item=reagent.item
@@ -56,10 +64,13 @@ local function whisper(name)
  local open=ChatFrameUtil and ChatFrameUtil.SendTell or ChatFrame_SendTell
  if open then open(name,DEFAULT_CHAT_FRAME)end
 end
+local function knowerClick(row)
+ local crafter=row.record;if crafter then whisper(crafter.name)end
+end
 local function knowerRow(row,crafter)
  V.Crafter(row,crafter);row:Rank(nil);row.count:SetText("")
  row.meta:SetText("Whisper");row.tip=crafter.name.."\n"..(crafter.online and "Online now" or "Offline").." · Whisper"
- row:SetScript("OnClick",function()whisper(crafter.name)end)
+ row.record=crafter;row:SetScript("OnClick",knowerClick)
 end
 UI.RegisterPage{
  id="professions",title="Professions",icon=T.icon.professions,order=T.order.professions,
@@ -72,14 +83,14 @@ UI.RegisterPage{
  if ns.CraftingView then
   host.orders=W.Button(left,"Crafting orders",function() ns.CraftingView.Open() end)
   host.requestCraft=W.Button(right,"Request craft",function()
-   local selected=host.snapshot and host.snapshot.selected
+   local selected=UI.Held(host,"snapshot") and UI.Held(host,"snapshot").selected
    if selected then ns.CraftingView.Request(selected.recipeId,V.state.member~=ns.Sync.me and V.state.member or nil) end
   end,true)
   host.craftFlag=W.Toggle(right,"I craft this for the guild",function()
-   local selected=host.snapshot and host.snapshot.selected
+   local selected=UI.Held(host,"snapshot") and UI.Held(host,"snapshot").selected
    return selected and ns.Craft and ns.Craft.Preference(ns.Sync.me).flags[selected.recipeId]
   end,function(v)
-   local selected=host.snapshot and host.snapshot.selected
+   local selected=UI.Held(host,"snapshot") and UI.Held(host,"snapshot").selected
    if selected and ns.Craft then
     ns.Craft.Availability(ns.Craft.Preference(ns.Sync.me).open,selected.recipeId,v)
     V.Refresh()
@@ -279,5 +290,8 @@ UI.pages.professions.layout=function(h)
  catalogueLayout(h,data);recipesLayout(h,data)
  recipeDetailLayout(h,(not recipes or not data.empty) and data.selected)
 end
+
+UI.pages.professions.release=function(host)host.snapshot=nil end
+UI.pages.professions.hold={snapshot=function()return V.Snapshot()end}
 
 do local _,loadedNS=...; loadedNS.LoadedFiles=loadedNS.LoadedFiles or {}; loadedNS.LoadedFiles["ProfessionPage.lua"]=true end

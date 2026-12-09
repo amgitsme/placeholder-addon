@@ -325,10 +325,19 @@ local function exactSlot(item)
  end
  return {itemId=item.itemId,enchant=S.zero,suffix=S.zero}
 end
+-- Row handlers read the row's current record from row.record; a row with no record does nothing.
+local function locationClick(row)
+ local e=row.record;if not e or W.Blocked() then return end
+ V.state.tab=e.tab;V.state.mode="Vault";V.Refresh()
+end
+local function donorClick(row)
+ local e=row.record;if not e or W.Blocked() then return end
+ V.state.donor=V.state.donor==e.name and nil or e.name;V.Refresh()
+end
 function V.Feed(row,e)
  if e.kind=="location" then
   gameText(row.title,row.measure,e.name);row.meta:SetText(e.count.." in this tab");row.tip=e.name.." · "..e.count
-  row:SetScript("OnClick",function() if W.Blocked() then return end;V.state.tab=e.tab;V.state.mode="Vault";V.Refresh() end);return
+  row.record=e;row:SetScript("OnClick",locationClick);return
  end
  if e.gap then
   row.title.gameName=false;row.title:SetText("History may be missing here");row.meta:SetText("The server log rolled past captured history.");row.tip=row.title:GetText();return
@@ -379,7 +388,7 @@ local function donorRow(row,e)
  row.fill:SetWidth(math.max(S.pixel,(row:GetWidth()-S.pad-S.pad)*e.value/math.max(S.indexBase,V.maximum or S.indexBase)));row.fill:SetShown(e.value>S.zero)
  row.tip=e.name.."\nValue "..e.value.."\nGold "..V.PlainMoney(e.gold).."\nItems "..V.PlainMoney(e.items)
  row.selected=V.state.donor==e.name;row.focus:SetShown(row.selected)
- row:SetScript("OnClick",function() if W.Blocked() then return end;V.state.donor=V.state.donor==e.name and nil or e.name;V.Refresh() end)
+ row.record=e;row:SetScript("OnClick",donorClick)
 end
 local function field(host,width,x,y,hint,changed)
  local f=W.Field(host,width,"search");f:SetPoint("TOPLEFT",x,y);f.hint=W.Hint(f,hint)
@@ -485,8 +494,8 @@ local function buildGrid(host)
    cell:SetScript("OnHide",function()if GameTooltip:GetOwner()==cell then GameTooltip:Hide()end end)
    cell:RegisterForClicks("LeftButtonUp","RightButtonUp")
    cell:SetScript("OnClick",function(_,mouse)
-    if ns.BankVault and host.vaultData then ns.BankVault.Click(host,cell,mouse)
-    elseif cell.slot and not cell.slot.empty then V.InsertLink(cell.slot)end
+    if ns.BankVault and UI.Held(host,"vaultData") then ns.BankVault.Click(host,cell,mouse)
+    elseif cell.slot and not cell.slot.empty and cell:IsVisible() then V.InsertLink(cell.slot)end
    end)
    row.cells[col]=cell
   end
@@ -624,15 +633,15 @@ function V.LayoutSummary(host)
   ns.Layout.Place(t,host.head,(i-1)*width,0,width,S.bankSummaryH)
   t.value:SetWidth(width-S.rowPad*S.officerSecond)
   if i==S.bankStatCount and host.changed.gameName then
-   local h=host.snapshot.header
-   t.value:SetText(ns.Model.Relative(h.at,host.snapshot.ctx.now).." · "..h.scanner)
+   local h=UI.Held(host,"snapshot").header
+   t.value:SetText(ns.Model.Relative(h.at,UI.Held(host,"snapshot").ctx.now).." · "..h.scanner)
    P.WordText(t.value,host.measure,t.value:GetText(),S.profNameLines)
   end
  end
 end
 
 function V.Layout(host)
- local L=ns.Layout;local d=host.snapshot;if not d then return end
+ local L=ns.Layout;local d=UI.Held(host,"snapshot");if not d then return end
  local function p(name,f,weight,min)return L.Panel(host,name,f,weight,min)end
  local mode=V.state.mode
  host.layoutException=d.empty and 'No shared bank contents for this view; show its existing next step in a compact card.'or nil

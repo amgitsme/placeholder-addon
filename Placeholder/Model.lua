@@ -49,8 +49,9 @@ function M.ClassName(class)
  return class:sub(1,1)..class:sub(2):lower()
 end
 -- Roster facts lead. Cards provide version and a last-seen fallback during roster loading.
+local noCard,noOptions={},{}
 function M.GuildMembers(opts)
- opts=opts or {}
+ opts=opts or noOptions
  local cards,byName={},{}
  local sharers=ns.Sync.Records("prof")
  for _,card in ipairs(M.All()) do cards[card.name]=card end
@@ -59,7 +60,7 @@ function M.GuildMembers(opts)
   local raw,rank,rankIndex,level,className,zone,_,_,online,_,class=GetGuildRosterInfo(index)
   local name=ns.Identity.Character(raw,realm)
   if name then
-   local card=cards[name] or {}
+   local card=cards[name] or noCard
    local token=class or card.class or "UNKNOWN"
    byName[name]={name=name,class=token,className=className or M.ClassName(token),level=level or card.level,
     rank=rank,rankIndex=rankIndex,zone=zone,online=online==true,seen=rosterSeen(index,online,now) or card.seen,
@@ -117,11 +118,16 @@ function M.Changed(records,defer)
  table.sort(M.feed,function(a,b) return a.at>b.at end)
  if ns.UI then if defer then ns.UI.RequestRefresh() else ns.UI.Refresh() end end
 end
-function M.Roster()
+function M.Roster(rows)
  local online={}
- for i=1,GetNumGuildMembers() do
-  local name,_,_,_,_,_,_,_,isOnline=GetGuildRosterInfo(i)
-  if name then online[ns.Identity.Character(name,GetRealmName and GetRealmName())]=isOnline==true end
+ local held=rows -- the roster rows the caller has just read: no second roster read
+ if held then
+  for _,row in ipairs(held)do if row.key then online[row.key]=row.values[9]==true end end
+ else
+  for i=1,GetNumGuildMembers() do
+   local name,_,_,_,_,_,_,_,isOnline=GetGuildRosterInfo(i)
+   if name then online[ns.Identity.Character(name,GetRealmName and GetRealmName())]=isOnline==true end
+  end
  end
  for name in pairs(M.Records()) do
   if name~=ns.Sync.me and online[name] and not M.online[name] then

@@ -41,7 +41,7 @@ function I.New(rows,realm)
   local character=I.Character(raw,realm)
   local full=lower(character);local first=full:match('^([^ ]+)')
   local found,n=nil,0
-  local function matches(list)for _,row in ipairs(list or {})do found=row;n=n+1 end end
+  local function matches(list)if list then for _,row in ipairs(list)do found=row;n=n+1 end end end
   if first then
    if first==full then matches(firstIndex[first])
    else matches(fullIndex[full]);matches(shortIndex[first])end

@@ -90,10 +90,11 @@ end
 -- Slot tokens: item ID (0 = empty). Then count*2 + extra, where extra = 1 means the link has an
 -- enchant, gems or a suffix: enchant, four gems and the zigzag suffix follow. Items are read
 -- from the link fields item:ID:enchant:gem1:gem2:gem3:gem4:suffix.
+local NO_GEMS = {}
 local function hasExtras(e)
   if (e.enchant or 0) ~= 0 or (e.suffix or 0) ~= 0 then return true end
   for i = 1, 4 do
-    if ((e.gems or {})[i] or 0) ~= 0 then return true end
+    if ((e.gems or NO_GEMS)[i] or 0) ~= 0 then return true end
   end
   return false
 end
@@ -109,7 +110,7 @@ local function writeSlots(out, slots)
       encodeNumber(e.count * 2 + (extra and 1 or 0), out)
       if extra then
         encodeNumber(e.enchant or 0, out)
-        for i = 1, 4 do encodeNumber((e.gems or {})[i] or 0, out) end
+        for i = 1, 4 do encodeNumber((e.gems or NO_GEMS)[i] or 0, out) end
         encodeNumber(zigzag(e.suffix or 0), out)
       end
     end

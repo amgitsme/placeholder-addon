@@ -59,8 +59,12 @@ local function bindActivity(row,event)
  row:SetHeight(height)
  return height
 end
+-- One row per bank ledger entry, kept while the window is open and filled in
+-- again on every draw; a redraw of the same ledger creates no row.
+local activityRows
 local function activity()
  local rows={}
+ activityRows=activityRows or setmetatable({},{__mode="k"})
  for _,event in ipairs(M.Home().feed)do
   local text=event.name.." · "..event.kind
   rows[#rows+1]={id=text..event.at,text=text,at=event.at}
@@ -77,11 +81,11 @@ local function activity()
    local name=context.itemName and context.itemName(e.item) or "Item #"..e.item
    detail=name..(e.count and (" ×"..e.count)or "")
   end
-  rows[#rows+1]={
-   id=e.id or e.ref or table.concat({actor,kind,at,e.item or "",e.tab or "",e.ordinal or ""},":"),
-   text=actor.." · "..verb..(detail and (" "..detail)or ""),at=at,
-   
-  }
+  local row=activityRows[e]
+  if not row then row={};activityRows[e]=row end
+  row.id=e.id or e.ref or (actor..":"..kind..":"..at..":"..(e.item or "")..":"..(e.tab or "")..":"..(e.ordinal or ""))
+  row.text=actor.." · "..verb..(detail and (" "..detail)or "");row.at=at
+  rows[#rows+1]=row
  end
  table.sort(rows,function(a,b)if a.at==b.at then return tostring(a.id)<tostring(b.id)end;return a.at>b.at end)
  return rows
@@ -587,5 +591,13 @@ UI.pages.settings.layout=function(h)
  L.Place(h.errorViewport,h.diagnostics,S.pad,top+S.buttonH+S.rowGap,h.diagnostics:GetWidth()-S.pad-S.pad,S.diagnosticsCopyH)
  h.errorViewport:Layout(false)
 end
+
+UI.pages.home.release=function(h)
+ h.activities=nil;h.professionRows=nil;activityRows=nil
+ if h.glance then h.glance.data=nil end
+ if h.nextEvent then h.nextEvent.row=nil end
+ if h.invitation then h.invitation.row=nil end
+end
+UI.pages.members.release=function(host)host.members=nil;host.totals=nil;host.memberSnapshot=nil end
 
 do local _,loadedNS=...; loadedNS.LoadedFiles=loadedNS.LoadedFiles or {}; loadedNS.LoadedFiles["Pages.lua"]=true end

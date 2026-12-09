@@ -19,6 +19,33 @@ local function withoutBankLog(datasets)
  for name,value in pairs(datasets)do if name~='banklog'then fields[name]=value end end
  return fields
 end
+-- A table kept as one string in its own "__packed" field. Its fields are read
+-- through; the unpacked form is held only while a reader holds it. Used for
+-- data that only a restore or a migration reads: old stores and points backups.
+function S.Parked(t)
+ local weak=setmetatable({},{__mode='v'})
+ return setmetatable(t,{__index=function(self,key)
+  local data=weak.data
+  if not data then data=ns.Points.Unpack(rawget(self,'__packed'))or {};weak.data=data end
+  return data[key]
+ end})
+end
+local function isParked(t)return type(t)=='table'and type(rawget(t,'__packed'))=='string'end
+-- Pack the named fields of a table into it. Returns the table either way.
+function S.Park(t,names)
+ if type(t)~='table'or not(ns.Points and ns.Points.Pack)then return t end
+ if isParked(t)then if getmetatable(t)==nil then S.Parked(t)end;return t end
+ if getmetatable(t)~=nil then return t end
+ local data={}
+ if names then for _,name in ipairs(names)do data[name]=t[name]end else for k,v in pairs(t)do data[k]=v end end
+ if next(data)==nil then return t end
+ local text=ns.Points.Pack(data)
+ if not text then return t end
+ for k in pairs(data)do t[k]=nil end
+ t.__packed=text
+ return S.Parked(t)
+end
+local backupFields={'records','provenance'}
 function S.Begin(loaded,guild)
  local db=S.Copy(tableOrEmpty(loaded))
  db.guildStores=tableOrEmpty(db.guildStores)
@@ -75,6 +102,11 @@ function S.Begin(loaded,guild)
  end
  db.pointsBackups=tableOrEmpty(selected.pointsBackups);selected.pointsBackups=db.pointsBackups
  db.activeGuild=guild
+ -- Read only by a restore or a migration: held packed.
+ if type(db.legacyStores)=='table'then S.Park(db.legacyStores)end
+ for _,backup in ipairs(db.pointsBackups)do
+  if type(backup)=='table'and(isParked(backup)or type(backup.records)=='table')then S.Park(backup,backupFields)end
+ end
  return db
 end
 -- Bind bridge state to the selected guild and keep the companion view at the root.
@@ -91,10 +123,25 @@ function S.Commit(root,db)
   return setmetatable(withoutBankLog(datasets),{__index=datasets})
  end
  local datasets,provenance=ledgerAlias(db.datasets),ledgerAlias(db.provenance)
+ setmetatable(root,nil)
  for k in pairs(root)do root[k]=nil end
  for k,v in pairs(db)do root[k]=v end
  root.datasets,root.provenance=datasets,provenance
  return root
+end
+-- The client writes every real field. The root's guild fields are the selected
+-- guild store's own tables, so at logout they are taken off the root and each
+-- is written once, inside its guild store. A load reads the guild store.
+function S.WriteOnce(root)
+ if type(root)~='table'or type(root.guildStores)~='table'then return end
+ local store=root.guildStores[root.activeGuild]
+ if type(store)~='table'or not root.guildStorageVersion then return end
+ local moved={}
+ for _,field in ipairs({'points','bank','ledger','professions','professionNames','pointsBackups'})do
+  if type(rawget(root,field))=='table'and rawequal(rawget(root,field),store[field])then root[field]=nil;moved[field]=true end
+ end
+ -- Reads through the root still reach the one copy; the file gets real fields only.
+ if next(moved)then setmetatable(root,{__index=function(_,field)if moved[field]then return store[field]end end})end
 end
 function S.Valid(records,now,provenance)
  if type(records)~='table'or type(provenance)~='table'then return false end
@@ -109,7 +156,10 @@ function S.Backup(db,now,version)
  local records=db.datasets.points
  if S.Count(records)==0 or not S.Valid(records,now,db.provenance.points)then return end
  local backups=db.pointsBackups
- backups[#backups+1]={records=S.Copy(records),provenance=S.Copy(db.provenance.points or {}),count=S.Count(records),at=now,version=version}
+ local backup={records=records,provenance=db.provenance.points or {},count=S.Count(records),at=now,version=version}
+ S.Park(backup,backupFields)
+ if not isParked(backup)then backup.records,backup.provenance=S.Copy(records),S.Copy(db.provenance.points or {})end
+ backups[#backups+1]=backup
  while #backups>3 do table.remove(backups,1)end
 end
 function S.Restore(db,now)
@@ -198,6 +248,9 @@ local function isWidget(t)
 end
 function S.Memory(db,namespace,extra)
  local seen,owners={}, {}
+ -- Text is counted too, each distinct string once: packed data is one long string.
+ local texts,bytes={},0
+ local function text(v)if not texts[v]then texts[v]=true;bytes=bytes+#v end end
  local function walk(root,owner)
   local stack,n={root},1
   while n>0 do
@@ -208,8 +261,8 @@ function S.Memory(db,namespace,extra)
      owner.tables=owner.tables+1
      for k,x in pairs(v)do
       owner.entries=owner.entries+1
-      if type(k)=='table'then n=n+1;stack[n]=k end
-      if type(x)=='table'then n=n+1;stack[n]=x end
+      if type(k)=='table'then n=n+1;stack[n]=k elseif type(k)=='string'then text(k)end
+      if type(x)=='table'then n=n+1;stack[n]=x elseif type(x)=='string'then text(x)end
      end
     end
    end
@@ -233,10 +286,46 @@ function S.Memory(db,namespace,extra)
  local modules={BankLedgerClient='Bank ledger rows',Sync='Guild sync service',PointsClient='Points service',UI='Window',Theme='Window styling',Widgets='Window controls'}
  for _,key in ipairs(sorted(namespace or {}))do add(modules[key]or ('Module: '..key),namespace[key])end
  table.sort(owners,function(a,b)if a.entries==b.entries then return a.name<b.name end;return a.entries>b.entries end)
+ owners.bytes=bytes
  return owners
 end
-function S.MemoryLines(megabytes,owners)
+-- Tables an earlier guild session of this login still holds: 0 unless something leaks.
+function S.Earlier(roots,db,namespace)
+ local seen,count={},0
+ local function walk(root,counting)
+  local stack,n={root},1
+  while n>0 do
+   local v=stack[n];stack[n]=nil;n=n-1
+   if type(v)=='table'and not seen[v]then
+    seen[v]=true
+    if not isWidget(v)then
+     if counting then count=count+1 end
+     for k,x in pairs(v)do
+      if type(k)=='table'then n=n+1;stack[n]=k end
+      if type(x)=='table'then n=n+1;stack[n]=x end
+     end
+    end
+   end
+  end
+ end
+ walk(db);walk(namespace)
+ for root in pairs(roots or {})do walk(root,true)end
+ return count
+end
+-- detail: after (MB after this command's own collection), export (bytes of the
+-- parked website export), stores (one line each: parked, or awake and why),
+-- tallies (wakes, parks, rebuilds and the longest run this session).
+function S.MemoryLines(megabytes,owners,screens,earlier,detail)
  local lines={megabytes and ('Memory: %.1f MB'):format(megabytes)or 'Memory: the client did not report a figure'}
+ if detail then
+  if megabytes and detail.after then
+   lines[1]=('Memory: %.1f MB before this reading cleared its garbage, %.1f MB after (%.1f MB was garbage)'):format(megabytes,detail.after,math.max(0,megabytes-detail.after))
+  end
+  lines[#lines+1]=('Text held: %.2f MB in saved data and modules, plus %.2f MB for the parked website export'):format((owners.bytes or 0)/1048576,(detail.export or 0)/1048576)
+  for _,line in ipairs(detail.stores or {})do lines[#lines+1]=line end
+  for _,line in ipairs(detail.tallies or {})do lines[#lines+1]=line end
+ end
+ if screens then lines[#lines+1]=('Loading screens this session: %d. Tables still held by earlier sessions: %d (must be 0)'):format(screens,earlier or 0)end
  for i=1,math.min(5,#owners)do local o=owners[i]
   lines[#lines+1]=('%d. %s: %d entries in %d tables'):format(i,o.name,o.entries,o.tables)
  end

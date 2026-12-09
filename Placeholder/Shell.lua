@@ -27,9 +27,11 @@ function UI.PageError(host)
 end
 function UI.PageCall(page,kind,host)
  if host.pageFailed then ns.Errors.Call("page:error-state",UI.PageError,host);return false end
- if kind=="refresh" then UI.SizeContent(host)end
+ if kind=="refresh" then host.released=nil;host.drawn=true;UI.SizeContent(host)
+ elseif kind~="build"and host.released then UI.Held(host)end
  local previous=UI.pageHost;UI.pageHost=host
  local ok=ns.Errors.Call("page:"..page.id..":"..kind,page[kind],host)
+ if kind=="refresh"then host.drawnRevision=ok and UI.revision or nil end
  if ok and kind=="refresh"and page.layout and not W.Blocked()then ok=ns.Errors.Call("page:"..page.id..":layout",page.layout,host)end
  UI.pageHost=previous
  if not ok or host.pageFailed then ns.Errors.Call("page:error-state",UI.PageError,host);return false end
@@ -75,7 +77,7 @@ function UI.RestoreWindow()
  UI.content:Show();UI.content:SetAlpha((search or drawer and UI.active~="members")and S.zero or S.full)
  UI.RetirePages(UI.active)
  local host=UI.built[UI.active]
- if host then host:SetAlpha(S.full);host:Show()end
+ if host then host:SetAlpha(S.full);host:Show();if host.released and not UI.selecting then UI.Held(host)end end
  if UI.guide and not UI.guide:IsShown()then UI.guide=nil end
  -- The guide and the page it covers share the same drawing viewport.
  UI.content:SetClipsChildren(UI.guide~=nil)
@@ -168,6 +170,48 @@ function UI.RenderSearch()
   overlay.empty:Show()
  else overlay.empty:Hide() end
 end
+-- A closed window keeps its frames and gives back its data. Every page host
+-- drops the model and row tables it drew from (page.release), every list in
+-- the window becomes an empty list, and the host is marked released.
+-- Rule: a released field is read only through UI.Held(frame,field). It rebuilds
+-- first: a refresh of the page, or, when the page cannot draw (hidden, combat),
+-- the page's data-only builder page.hold[field]. A field with neither is nil
+-- and its reader returns.
+function UI.Release()
+ if not UI.frame or UI.frame:IsShown()then return end
+ UI.releasePending=nil
+ for id,host in pairs(UI.built)do
+  local page=UI.pages[id]
+  -- A page that lost its entitlement keeps its host but is no longer registered.
+  if page and page.release then ns.Errors.Call("page:"..id..":release",page.release,host)end
+  host.released=true
+ end
+ if UI.drawer then UI.drawer.member=nil end
+ UI.groups={};UI.results={};UI.statValues=nil
+ W.ReleaseLists(UI.frame)
+end
+local function releaseSoon()
+ if UI.releasePending or not UI.frame or UI.frame:IsShown()then return end
+ UI.releasePending=true
+ C_Timer.After(S.zero,UI.Release)
+end
+function UI.Held(frame,field)
+ local root=frame
+ while root and not root.pageId do root=root:GetParent()end
+ local page=root and UI.pages[root.pageId]
+ if root and root.released and page then
+  root.released=nil
+  UI.PageCall(page,"refresh",root)
+  releaseSoon()
+ end
+ if field==nil then return frame end
+ local value=frame[field]
+ if value==nil and root then
+  local hold=root.drawn and page and page.hold and page.hold[field]
+  if hold then value=hold(frame,root);frame[field]=value;releaseSoon()end
+ end
+ return value
+end
 -- Detached windows (guide, result hosts, and page-created toast hosts) retain
 -- their page ownership even when their visual parent is the shell or UIParent.
 UI.owned={}
@@ -196,12 +240,14 @@ function UI.SelectPage(id)
   UI.pageHost=nil
   local host=CreateFrame("Frame",nil,UI.content)
   UI.pageHost=caller
-  host:SetAllPoints();host:Hide()
+  host:SetAllPoints();host:Hide();host.pageId=id
   UI.PageCall(page,"build",host);UI.built[id]=host
  end
  local host=UI.built[id]
  UI.active=id
+ UI.selecting=true
  UI.title:SetText(page.title);UI.drawer:Hide();UI.RestoreWindow()
+ UI.selecting=nil
  UI.PageCall(page,"refresh",host);UI.PositionPill(previous);UI.RestoreWindow()
  return true
 end
@@ -256,6 +302,7 @@ function UI.BuildRail()
  if UI.active then UI.PositionPill() end
 end
 function UI.OpenMember(member)
+ if not member then return end
  local f=UI.drawer;f.facts:SetWidth(S.drawerW-S.inset-S.inset);f.facts:SetWordWrap(true);f.facts:SetNonSpaceWrap(false);f.name:SetText(member.name);f.name:SetTextColor(unpack(T.Class(member.class)))
  f.name:SetWidth(S.drawerW-S.inset-S.inset);f.name:SetWordWrap(true)
  if not f.nameMeasure then f.nameMeasure=W.Label(f,"","title");f.nameMeasure:Hide()end
@@ -276,7 +323,10 @@ function UI.OpenMember(member)
 end
 -- One event-loop redraw for a burst of data/transport notifications. Hidden or blocked
 -- invalidations need no timer; Open / PLAYER_REGEN_ENABLED refresh from current records.
+UI.revision=S.zero
 function UI.RequestRefresh()
+ -- Every data or transport change notice arrives here: it is the data revision.
+ UI.revision=UI.revision+1
  if UI.refreshPending or not UI.frame or not UI.frame:IsShown() or W.Blocked() then return end
  local pending={};UI.refreshPending=pending
  C_Timer.After(T.motion.profRefresh,function()
@@ -285,11 +335,15 @@ function UI.RequestRefresh()
   if not W.Blocked() then UI.Refresh() end
  end)
 end
-function UI.Refresh()
+-- unchanged: the caller only repeats a draw. The page is drawn again only when
+-- the data revision moved since the page last drew it.
+function UI.Refresh(unchanged)
  if not UI.frame or not UI.frame:IsShown() then return end
  UI.refreshPending=nil
  ns.Startup.Optional("Officers","SyncPage")
- if UI.active and ((UI.active~="professions" and UI.active~="bank" and UI.active~="officers" and UI.active~="calendar") or not W.Blocked()) then UI.PageCall(UI.pages[UI.active],"refresh",UI.built[UI.active]) end
+ local host=UI.active and UI.built[UI.active]
+ local same=unchanged==true and host and not host.released and not host.pageFailed and host.drawnRevision==UI.revision
+ if UI.active and not same and ((UI.active~="professions" and UI.active~="bank" and UI.active~="officers" and UI.active~="calendar") or not W.Blocked()) then UI.PageCall(UI.pages[UI.active],"refresh",UI.built[UI.active]) end
  if UI.drawer and UI.drawer:IsShown() and UI.drawer.member and ns.ProfessionView and UI.drawer.bankMode~="Bank" and not W.Blocked() then ns.ProfessionView.Drawer(UI.drawer,UI.drawer.member) end
  if UI.drawer and UI.drawer:IsShown() and UI.drawer.member and ns.BankView and not W.Blocked() then ns.BankView.Drawer(UI.drawer,UI.drawer.member) end
  local all=ns.Model.All();local online=ns.Model.All({online=true});local status=ns.Sync.Status()
@@ -399,9 +453,12 @@ function UI.SetScale(value)
  UI.db.scale=math.max(S.scaleMin,math.min(S.scaleMax,value))
  if UI.frame then UI.frame:SetScale(UI.db.scale);UI.LayoutMOTD(C_GuildInfo.GetMOTD() or "",true);UI.SnapLines(UI.frame) end
 end
+local function snapEach(...)
+ for i=1,select("#",...)do UI.SnapLines((select(i,...)))end
+end
 function UI.SnapLines(frame)
  if frame.lines then for _,l in ipairs(frame.lines) do if l:GetWidth()>l:GetHeight() then l:SetHeight(T.Pixel(frame)) else l:SetWidth(T.Pixel(frame)) end end end
- for _,child in ipairs({frame:GetChildren()}) do UI.SnapLines(child) end
+ snapEach(frame:GetChildren())
 end
 function UI.SetAccent(name) if T.SetAccent(name) then UI.db.accent=name;UI.Refresh() end end
 function UI.SetMinimap(show)
@@ -416,7 +473,7 @@ function UI.Build()
  f:SetClampedToScreen(true);f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag("LeftButton")
  local p=UI.db.position;if p then f:SetPoint(p.point,UIParent,p.relative,p.x,p.y) else f:SetPoint("CENTER") end
  f:SetScript("OnDragStart",function() if f.phAnimation then f.phAnimation:Stop() end;f:StartMoving() end);f:SetScript("OnDragStop",function() f:StopMovingOrSizing();UI.SavePosition() end)
- f:SetScript("OnHide",function() W.StopAnimations();UI.CloseGuide();UI.RetirePages(nil);UI.query="";if UI.searchBox then UI.searchBox:SetText("");UI.searchBox:ClearFocus() end end)
+ f:SetScript("OnHide",function() W.StopAnimations();UI.CloseGuide();UI.RetirePages(nil);UI.query="";if UI.searchBox then UI.searchBox:SetText("");UI.searchBox:ClearFocus() end;UI.Release() end)
  f:EnableKeyboard(true);f:SetPropagateKeyboardInput(true)
  f:SetScript("OnKeyDown",function(_,key) if key=="ESCAPE" and not (UI.searchBox and UI.searchBox:HasFocus()) then f:SetPropagateKeyboardInput(false);UI.SearchKey(key) else f:SetPropagateKeyboardInput(true) end end)
  -- Deliberately use our Escape handler: UISpecialFrames would close before search can clear.
@@ -481,7 +538,7 @@ function UI.Open(query)
  if W.Blocked() then return false end
  if not UI.frame then UI.Build() end
  ns.Startup.Optional("Officers","SyncPage")
- UI.frame:Show();UI.SelectPage(UI.active or UI.ordered[1].id);UI.Refresh()
+ UI.frame:Show();UI.Refresh(UI.SelectPage(UI.active or UI.ordered[1].id))
  W.Animate(UI.frame,"page",S.zero,-T.motion.rise,nil,false,true)
  -- Animation-group OnUpdate is attached only for the finite opening count-up.
  local g=UI.frame.phCounter
@@ -491,7 +548,7 @@ function UI.Open(query)
   local progress=math.min(S.full,(GetTime()-self.phStarted)/T.motion.drawer)
   for i,c in ipairs(UI.chips) do if i~=S.statCount then c.value:SetText(math.floor(UI.statValues[i]*progress)) end end
  end)
- g:SetScript("OnFinished",function() W.animations[g]=nil;g:SetScript("OnUpdate",nil);UI.Refresh() end);g:SetScript("OnStop",function() W.animations[g]=nil;g:SetScript("OnUpdate",nil) end)
+ g:SetScript("OnFinished",function() W.animations[g]=nil;g:SetScript("OnUpdate",nil);UI.Refresh(true) end);g:SetScript("OnStop",function() W.animations[g]=nil;g:SetScript("OnUpdate",nil) end)
  if not W.Blocked()and not W.reduceMotion then g:Play()else g:SetScript("OnUpdate",nil);W.animations[g]=nil end
  if query then UI.searchBox:SetText(query);UI.searchBox:SetFocus() end
  UI.RestoreWindow()

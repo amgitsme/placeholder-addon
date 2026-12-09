@@ -27,7 +27,7 @@ function R.UpdateMarkers()
  if W.Blocked()then return end
  for _,m in pairs(R.markers)do m:Hide()end
  if not (ns.BankOpen and ns.BankOpen.open) then return end
- local s=R.State();if not R.Started(s)then return end
+ local s=R.Lite();if not R.Started(s)then return end
  local wanted=P.Rules(s).wanted
  for _,container in ipairs(R.Containers())do
   if not container.phWantedHook then
@@ -66,7 +66,7 @@ function R.AppendTooltip(tooltip,data)
  if not id and tooltip.GetItem then local _,link=tooltip:GetItem();if issecretvalue and issecretvalue(link)then return end;id=type(link)=="string"and tonumber(link:match("item:(%d+)"))end
  if issecretvalue and issecretvalue(id)then return end
  if not id then return end
- local lines=R.TooltipLines(id,R.State());if #lines==S.zero then return end
+ local lines=R.TooltipLines(id,R.Lite());if #lines==S.zero then return end
  tooltip.phPointsAdded=true
  for _,line in ipairs(lines)do tooltip:AddLine(line,T.color.queued[1],T.color.queued[2],T.color.queued[3],true)end
 end
@@ -101,8 +101,22 @@ function R.NoticeEvents(s,now)
 end
 function R.Observe()
  if W.Blocked()or not UI.db or not IsInGuild()then return end
- local s=R.State();if not R.Started(s)then return end
  local scope=(GetGuildInfo("player")or "")..":"..ns.Sync.me
+ -- This runs on every bag, roster and addon-chat event. When the saved points
+ -- state is the one already looked at, and no notice is due, there is nothing to read.
+ local client=ns.PointsClient
+ local mark=client and client.Mark and client.Mark()
+ UI.db.pointsObserved=UI.db.pointsObserved or {}
+ local held=UI.db.pointsObserved[scope]
+ if mark and type(held)=="table"and held.mark==mark and(not held.nextAt or GetServerTime()<held.nextAt)then
+  if held.nextAt and R.noticeDue~=held.nextAt then
+   R.noticeDue=held.nextAt
+   R.noticeGeneration=(R.noticeGeneration or S.zero)+S.indexBase;local generation=R.noticeGeneration
+   C_Timer.After(math.max(T.motion.pointsTick,held.nextAt-GetServerTime()),function()if generation==R.noticeGeneration then R.Observe()end end)
+  end
+  R.UpdateMarkers();return
+ end
+ local s=R.State();if not R.Started(s)then return end
  UI.db.pointsSeen=UI.db.pointsSeen or {};UI.db.pointsSeen[scope]=UI.db.pointsSeen[scope]or {};local seen=UI.db.pointsSeen[scope]
  local events,nextAt=R.NoticeEvents(s,GetServerTime())
  local retry=false
@@ -119,17 +133,38 @@ function R.Observe()
  if nextAt or retry then
   R.noticeGeneration=(R.noticeGeneration or S.zero)+S.indexBase;local generation=R.noticeGeneration
   local wait=retry and T.motion.pointsNotice or math.max(T.motion.pointsTick,nextAt-GetServerTime())
+  R.noticeDue=not retry and nextAt or nil
   C_Timer.After(wait,function()if generation==R.noticeGeneration then R.Observe()end end)
  end
+ mark=client and client.Mark and client.Mark()
+ UI.db.pointsObserved[scope]=mark and not retry and {mark=mark,nextAt=nextAt}or nil
  R.UpdateMarkers()
 end
 R.events=CreateFrame("Frame")
-for _,event in ipairs({"BAG_UPDATE_DELAYED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_ENTERING_WORLD","GUILD_ROSTER_UPDATE","GET_ITEM_INFO_RECEIVED","CHAT_MSG_ADDON"})do R.events:RegisterEvent(event)end
+-- Not CHAT_MSG_ADDON (every message of every addon): a points change that
+-- arrives by sync reaches R.Observe through the points service itself.
+for _,event in ipairs({"BAG_UPDATE_DELAYED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_ENTERING_WORLD","GUILD_ROSTER_UPDATE","GET_ITEM_INFO_RECEIVED"})do R.events:RegisterEvent(event)end
+-- Bag and item events arrive in bursts while looting. The work runs at once
+-- when the last run was over a second ago, and once more a second later for
+-- everything that arrived in between. Never in a fight.
+local function work()
+ R.workAt=GetTime()
+ R.InstallTooltip();R.UpdateMarkers();R.Observe();UI.RequestRefresh()
+end
+local function later()
+ R.workQueued=false
+ if not ns.ready or W.Blocked()then return end -- leaving the fight runs it
+ work()
+end
 R.events:SetScript("OnEvent",function(_,event)
  if not ns.ready then return end
  if event=="PLAYER_REGEN_DISABLED"then for _,m in pairs(R.markers)do m:Hide()end;return end
  if W.Blocked()then return end
- R.InstallTooltip();R.UpdateMarkers();R.Observe();UI.RequestRefresh()
+ local since=R.workAt and GetTime()-R.workAt
+ if event=="PLAYER_REGEN_ENABLED"or event=="PLAYER_ENTERING_WORLD"or not since or since>=S.full or since<S.zero then return work()end
+ if R.workQueued then return end
+ R.workQueued=true
+ C_Timer.After(S.full-since,later)
 end)
 
 do local _,loadedNS=...; loadedNS.LoadedFiles=loadedNS.LoadedFiles or {}; loadedNS.LoadedFiles["MemberPointsExtras.lua"]=true end

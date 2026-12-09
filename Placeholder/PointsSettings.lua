@@ -300,11 +300,11 @@ function Q.NextField(box,edit)
    edit:ClearFocus()
    Q.Draw(box)
    for _,row in pairs(list.liveRows)do
-    if row:IsVisible()and row.entry.id==r.id then row.edit:SetFocus();return true end
+    if row:IsVisible()and row.entry and row.entry.id==r.id then row.edit:SetFocus();return true end
    end
    list:ScrollTo(i)
    for _,row in pairs(list.liveRows)do
-    if row:IsVisible()and row.entry.id==r.id then row.edit:SetFocus();return true end
+    if row:IsVisible()and row.entry and row.entry.id==r.id then row.edit:SetFocus();return true end
    end
    return false
   end

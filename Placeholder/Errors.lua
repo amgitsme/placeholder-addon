@@ -34,9 +34,10 @@ function E.Bind(db)
  E.pending={}
  while #E.log>30 do table.remove(E.log,1)end
 end
+-- No table per call: results pass straight through, and up to three arguments
+-- are carried by the closure instead of a packed list.
 function E.Call(where,fn,...)
- local args=pack(...)
- local result=pack(xpcall(function()return fn(unpack(args,1,args.n))end,function(err)
+ local function failed(err)
   local stack=''
   pcall(function()
    if type(debugstack)=='function'then stack=debugstack(2,6,0)
@@ -44,21 +45,29 @@ function E.Call(where,fn,...)
   end)
   E.Record(where,err,stack)
   return safeText(err)
- end))
- return unpack(result,1,result.n)
+ end
+ local n=select('#',...)
+ if n==0 then return xpcall(fn,failed)end
+ if n==1 then local a=...;return xpcall(function()return fn(a)end,failed)end
+ if n==2 then local a,b=...;return xpcall(function()return fn(a,b)end,failed)end
+ if n==3 then local a,b,c=...;return xpcall(function()return fn(a,b,c)end,failed)end
+ local args=pack(...)
+ return xpcall(function()return fn(unpack(args,1,args.n))end,failed)
 end
 function E.FailPage(host)
  if host and ns.UI and not host.pageFailed then E.Call('page:error-state',ns.UI.PageError,host)end
+end
+local function wrapped(host,previous,ok,...)
+ if ns.UI then ns.UI.pageHost=previous end
+ if ok then return ... end
+ E.FailPage(host)
 end
 function E.Wrap(where,fn,host)
  if type(fn)~='function'then return fn end
  return function(...)
   local previous=ns.UI and ns.UI.pageHost
   if ns.UI and host then ns.UI.pageHost=host end
-  local result=pack(E.Call(where,fn,...))
-  if ns.UI then ns.UI.pageHost=previous end
-  if result[1]then return unpack(result,2,result.n)end
-  E.FailPage(host)
+  return wrapped(host,previous,E.Call(where,fn,...))
  end
 end
 function E.Text(limit)
@@ -81,11 +90,12 @@ function E.Count()
 end
 -- Scoped factories: only addon-owned frames/timers are decorated. Global APIs and libraries stay untouched.
 local createFrame=CreateFrame
+local decorated={'SetScript','HookScript'}
 function E.Decorate(object,where)
  if not object or object.placeholderProtected then return object end
  object.placeholderProtected=true
  object.placeholderPage=ns.UI and ns.UI.pageHost
- for _,method in ipairs({'SetScript','HookScript'})do
+ for _,method in ipairs(decorated)do
   local original=object[method]
   if original then object[method]=function(self,event,fn)return original(self,event,E.Wrap(where..':'..event,fn,object.placeholderPage))end end
  end

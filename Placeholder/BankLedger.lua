@@ -7,6 +7,8 @@ local _, ns = ...
 local L = {}; ns.BankLedger = L
 L.FRAME_STEPS, L.FUTURE_TOLERANCE, L.QUERY_GAP = 128, 300, 2
 L.LOG_CAPACITY, L.MAX_TABS = 25, 8
+L.SLEEP_DELAY = 20
+L.SLEEP_TRIES = 6
 local kinds = { "deposit", "withdraw", "move", "repair", "withdrawForTab", "unlockTab", "buyTab", "depositSummary" }
 local kindID = {}; for i, k in ipairs(kinds) do kindID[k] = i end
 local alphabet = "0123456789abcdefghijklmnopqrstuv"
@@ -39,7 +41,7 @@ local function validID(s)
   return validName(owner) and dec(serial) ~= nil and dec(serial) > 0
 end
 local function fields(e)
-  return table.concat({ enc(kindID[e.kind]), (e.who or ""), enc(e.item or 0), enc(e.count or e.copper or 0), enc(e.tab or 0), enc(e.dest or 0) }, ",")
+  return enc(kindID[e.kind]) .. "," .. (e.who or "") .. "," .. enc(e.item or 0) .. "," .. enc(e.count or e.copper or 0) .. "," .. enc(e.tab or 0) .. "," .. enc(e.dest or 0)
 end
 local function same(a, b) return a.signature == b.signature end
 local function compatible(a, b) return same(a, b) and math.max(a.lo, b.lo) <= math.min(a.hi, b.hi) end
@@ -129,6 +131,51 @@ function L.New(env)
   local waiters, indexes, logGaps = {}, {}, {}
   local orderedRoot, latestScan, dirty, rebuilding, replay = nil, nil, false, false, nil
   C.replayCount = 0
+  local tally = ns.Points.Tally(); C.tally = tally
+  local wokenBy, wokenAt, readAt, packFailed
+  -- Asleep, the ledger is one packed string of its rows (also saved, with a print
+  -- of the records and evidence it was built from) and holds no table. A reader
+  -- gets the rows back ("rows"); a new record replays every scan ("full").
+  local mode, cold = "full", nil
+  local used, sleepTimer, scheduleSleep, reload = false, false, nil, nil
+  local idle = 0
+  local printMemo, printCount, printStale
+  local function currentPrint()
+    if not env.records then return nil end
+    local records = env.records()
+    local n = 0
+    for _ in pairs(records) do n = n + 1 end
+    if printMemo and n == printCount and not printStale then return printMemo end
+    local ids = {}
+    for id in pairs(records) do ids[#ids + 1] = id end
+    table.sort(ids)
+    local evidence = env.evidence and env.evidence() or {}
+    local a, b = 0, 0
+    for _, id in ipairs(ids) do
+      local p = evidence[id]
+      local mark = id .. "|" .. (type(p) == "table" and ((p.trusted and "T" or "F") .. tostring(p.scanner or "") .. ">" .. tostring(p.voucher or "")) or "F>")
+      a = (a * 33 + ns.Points.Checksum(id .. "=" .. records[id])) % 16777213
+      for i = 1, #mark do b = (b * 131 + mark:byte(i)) % 16777199 end
+    end
+    printMemo, printCount, printStale = n .. ":" .. a .. ":" .. b .. ":" .. tostring(env.identityPrint or 0), n, false
+    return printMemo
+  end
+  C.Print = currentPrint
+  function C.Immutable() return mode ~= "full" end
+  -- A row's first-sighting reference and its match signature repeat what the
+  -- row already says, so the packed rows leave them out.
+  local function unpackRows(text)
+    local rows = ns.Points.Unpack(text)
+    if not rows then return nil end
+    for _, e in ipairs(rows) do
+      if not e.gap then
+        if e.ref == nil then e.ref = e.id end
+        if e.signature == nil then e.signature = fields(e) end
+      end
+    end
+    return rows
+  end
+  function C.Mode() return mode end
   local function step() coroutine.yield() end
   local function schedule(fn)
     queue[#queue + 1] = coroutine.create(fn)
@@ -136,13 +183,16 @@ function L.New(env)
     active = true
     local function tick()
       local work = 0
+      local started = ns.Points.Clock()
       while work < L.FRAME_STEPS and head <= #queue do
         local co = queue[head]
         local ok, err = coroutine.resume(co)
         if not ok then error(err) end
         work = work + 1
         if coroutine.status(co) == "dead" then head = head + 1 end
+        if started and ns.Points.Clock() - started >= ns.Points.FRAME_MS then break end
       end
+      tally.Time("one step of a replay", started)
       C.maxWork = math.max(C.maxWork, work)
       if head <= #queue then env.after(0, tick)
       elseif dirty and not rebuilding then
@@ -150,7 +200,7 @@ function L.New(env)
         dirty, rebuilding = false, true
         queue[#queue + 1] = coroutine.create(function() replay(); rebuilding = false end)
         env.after(0, tick)
-      else queue, head, active = {}, 1, false; if env.changed then env.changed() end end
+      else queue, head, active = {}, 1, false; scheduleSleep(); if env.changed then env.changed() end end
     end
     env.after(0, tick)
   end
@@ -158,6 +208,16 @@ function L.New(env)
   function C.View()
     if not env.inGuild() or saved.guild ~= env.guild() then return nil, "guild unavailable" end
     if active then return nil, "reconciling" end
+    if mode == "cold" then
+      local started = ns.Points.Clock()
+      local rows = unpackRows(cold.rows)
+      if not rows then reload(); return nil, "reconciling" end
+      rawset(C, "entries", rows); mode = "rows"
+      wokenBy, wokenAt = ns.Points.Caller(), env.now()
+      tally.Add("wakes", "a wake", started)
+    end
+    used = true; idle = 0; scheduleSleep()
+    readAt = env.now()
     return C.entries, C.generation
   end
   -- A scan's rows are its base's last kept rows plus its own new rows. They are
@@ -339,7 +399,33 @@ function L.New(env)
     if base and (base.log ~= scan.log or base.at > scan.at) then C.counters.rejected = C.counters.rejected + 1; return false end
     return true
   end
+  local receive
+  -- Every saved record again, exactly as a session start feeds them.
+  reload = function()
+    mode, cold, saved.cache = "full", nil, nil
+    rawset(C, "entries", {})
+    C.logs, C.scans, C.ordered, indexes, logGaps, waiters = {}, {}, {}, {}, {}, {}
+    orderedRoot, latestScan, dirty = nil, nil, false
+    C.counters.ambiguous, C.counters.gaps = 0, 0
+    local rejected = C.counters.rejected
+    for id, blob in pairs(env.records()) do if C.Accept(id, blob, env.now()) then receive(id, blob) end end
+    C.counters.rejected = rejected
+  end
   function C.Receive(id, blob)
+    if mode ~= "full" then
+      -- A saved record the cached rows were built from.
+      if cold.print == currentPrint() then return end
+      if env.beforeChange then env.beforeChange() end
+      return reload()
+    end
+    receive(id, blob)
+  end
+  -- Evidence does not change a row. Asleep, only the print moves.
+  function C.EvidenceChanged()
+    printStale = true
+    if mode ~= "full" and cold then cold.print = currentPrint() end
+  end
+  receive = function(id, blob)
     schedule(function()
       if C.scans[id] then return end
       local s = L.Decode(blob, env.now());if s and not resolveActors(s)then return end; if not s then C.counters.rejected = C.counters.rejected + 1; return end
@@ -369,6 +455,86 @@ function L.New(env)
       else dirty = true end
     end)
   end
+  local function sleep()
+    if mode == "cold" or active or not env.records or not (ns.Points and ns.Points.Pack) then return end
+    local started = ns.Points.Clock()
+    if mode == "full" then
+      for _, e in ipairs(C.entries) do
+        if not e.gap then
+          if e.ref == e.id then e.ref = nil end
+          if e.signature == fields(e) then e.signature = nil end
+        end
+      end
+      local rows = ns.Points.Pack(C.entries)
+      if not rows then
+        for _, e in ipairs(C.entries) do if not e.gap then e.ref = e.ref or e.id; e.signature = e.signature or fields(e) end end
+        packFailed = true
+        return
+      end
+      packFailed = false
+      cold = { print = currentPrint(), rows = rows, sum = ns.Points.Checksum(rows), ambiguous = C.counters.ambiguous, gaps = C.counters.gaps }
+      saved.cache = cold
+    end
+    mode = "cold"
+    rawset(C, "entries", nil)
+    C.logs, C.scans, C.ordered, indexes, logGaps, waiters = {}, {}, {}, {}, {}, {}
+    orderedRoot, latestScan = nil, nil
+    tally.Add("parks", "a park", started)
+  end
+  C.Sleep = sleep
+  -- For /ph mem: parked, or awake and why.
+  function C.Status()
+    if mode == "cold" then return ("parked (%d KB as one text)"):format(math.floor(#cold.rows / 1024 + .5)) end
+    if active then return "awake: busy (a replay is running)" end
+    if C.BankIsOpen() then return "awake: the guild bank is open" end
+    if env.keepAwake and env.keepAwake() then return "awake: the window is open" end
+    if not env.sleeps or not env.records then return "awake: parking is off" end
+    if packFailed then return "awake: pack failed" end
+    local now = env.now()
+    local by = wokenBy and (" (woken %d s ago by %s)"):format(now - (wokenAt or now), wokenBy) or ""
+    if readAt then return ("awake: read %d s ago%s"):format(now - readAt, by) end
+    return "awake: rows not packed yet" .. by
+  end
+  local bankOpen = function() return false end
+  function C.BankIsOpen() return bankOpen() == true end
+  scheduleSleep = function()
+    if sleepTimer or not env.sleeps then return end
+    sleepTimer = true
+    env.after(L.SLEEP_DELAY, function()
+      sleepTimer = false
+      if mode == "cold" then return end
+      if active or used then used = false; idle = 0; scheduleSleep(); return end
+      -- Held awake by an open window or bank with nothing reading: a few more
+      -- tries, then the next use or C.Rest starts the timer again.
+      idle = idle + 1
+      if bankOpen() or env.keepAwake and env.keepAwake() then if idle <= L.SLEEP_TRIES then scheduleSleep() end; return end
+      sleep()
+    end)
+  end
+  -- Called on routine events: restart the sleep timer if the rows are awake.
+  function C.Rest() if mode ~= "cold" then idle = 0; scheduleSleep() end end
+  -- A reader of the rows field itself wakes them the same way View does.
+  setmetatable(C, { __index = function(_, key)
+    if key == "entries" and mode == "cold" then
+      local started = ns.Points.Clock()
+      local rows = unpackRows(cold.rows) or {}
+      rawset(C, "entries", rows); mode = "rows"; used = true; idle = 0; scheduleSleep()
+      wokenBy, wokenAt, readAt = ns.Points.Caller(), env.now(), env.now()
+      tally.Add("wakes", "a wake", started)
+      return rows
+    end
+  end })
+  -- The saved rows stand while the records, evidence and roster names they were
+  -- built from are the ones in the file now. Anything else replays every scan.
+  do
+    local c = saved.cache
+    if env.records and type(c) == "table" and type(c.rows) == "string" and c.print == currentPrint() and c.sum == ns.Points.Checksum(c.rows) then
+      cold, mode = c, "cold"
+      rawset(C, "entries", nil)
+      C.counters.ambiguous, C.counters.gaps = tonumber(c.ambiguous) or 0, tonumber(c.gaps) or 0
+      C.generation = 1
+    else saved.cache = nil end
+  end
   -- Raw API diagnostic preserves nil positions and unconsumed extra values.
   local function packed(...)
     local out = { n = select("#", ...) }
@@ -376,6 +542,7 @@ function L.New(env)
     return out
   end
   local open, session, last, requested = false, 0, {}, nil
+  bankOpen = function() return open end
   local function allowed() return open and (not env.isOpen or env.isOpen()) and env.shareOn() and env.inGuild() and saved.guild == env.guild() and not env.inCombat() and not env.isLocked() end
   local function read(log)
     if not allowed() then return end

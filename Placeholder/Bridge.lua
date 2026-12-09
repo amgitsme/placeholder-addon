@@ -442,8 +442,21 @@ function B.New(saved, env)
   local identity, issue = exportIdentity()
   if issue then return skipExport(identity, issue) end
   local icon, name = ns.BridgeExport.ItemIcons()
+  -- Every item id this export asks the client about, for the next session's prime.
+  local met = {}
+  do
+   local readIcon, readName = icon, name
+   if readIcon then icon = function(id) met[id] = true; return readIcon(id) end end
+   name = function(id) met[id] = true; return readName(id) end
+  end
   local snapshot, snapshotIssue = ns.BridgeExport.Snapshot(env, identity, icon, name)
   if not snapshot then return skipExport(identity, snapshotIssue) end
+  do
+   local ids = {}
+   for id in pairs(met) do if type(id) == "number" then ids[#ids+1] = id end end
+   table.sort(ids)
+   saved.itemIds = table.concat(ids, ",")
+  end
   local export = { version = 1, snapshot = snapshot, links = {}, results = {} }
   local now = env.now()
   for _, claim in ipairs(saved.claims) do
@@ -482,6 +495,12 @@ function B.New(saved, env)
  function service.Prime()
   local identity, issue = exportIdentity()
   if issue or InCombatLockdown() then return false end
+  -- The ids of the last export are the ids of the next one, near enough: ask
+  -- the client for those and build nothing.
+  if type(saved.itemIds) == "string" then
+   for id in saved.itemIds:gmatch("%d+") do ns.BridgeExport.Meet(tonumber(id)) end
+   return true
+  end
   local icon, name = ns.BridgeExport.ItemIcons()
   return ns.BridgeExport.Snapshot(env, identity, icon, name) ~= nil
  end

@@ -134,8 +134,8 @@ function O.Preview(d,quiet)
 end
 function O.UpdateForm(host)
  if not host or not O.form then return end
- if O.form.type~="filters"and not O.previewing and O.form.liveValues~=P.Canonical(O.form.values)then O.form.liveValues=P.Canonical(O.form.values);O.message=nil;O.previewing=true;O.Preview(host.snapshot,true);O.previewing=nil end
- local f=O.form;if not f then return end;local reason=f.values.reason or "";local limit=#reason<=P.REASON_MAX;local s=host.snapshot and host.snapshot.s
+ if O.form.type~="filters"and not O.previewing and O.form.liveValues~=P.Canonical(O.form.values)then O.form.liveValues=P.Canonical(O.form.values);O.message=nil;O.previewing=true;O.Preview(UI.Held(host,"snapshot"),true);O.previewing=nil end
+ local f=O.form;if not f then return end;local reason=f.values.reason or "";local limit=#reason<=P.REASON_MAX;local s=UI.Held(host,"snapshot") and UI.Held(host,"snapshot").s
  local text=f.type=="filters"and "Apply filters."or ""
  if f.plan then
   if f.recipients then text=(f.members[ns.Sync.me]and "SELF included · "or "").."Preview · "..G.Count(#f.recipients,"member").." × "..f.values.amount.." = "..G.Count(#f.recipients*(tonumber(f.values.amount)or S.zero),"point").."; "..G.Count(#f.plan,"save")..". Recipients below."
@@ -165,7 +165,7 @@ function O.UpdateForm(host)
  if not limit then text=G.LengthHint(reason,P.REASON_MAX)end
  if O.message then text=O.message;for _,hint in ipairs(hints)do if not text:find(hint,S.indexBase,true)then text=text.."\n"..hint end end end
  W.SetResult(host.preview,text)
- host.prepare.disabled=not limit or host.snapshot.busy or O.job~=nil;host.confirm.disabled=not limit or not f.plan or host.snapshot.busy or O.job~=nil
+ host.prepare.disabled=not limit or UI.Held(host,"snapshot").busy or O.job~=nil;host.confirm.disabled=not limit or not f.plan or UI.Held(host,"snapshot").busy or O.job~=nil
  host.prepare:SetAlpha(host.prepare.disabled and S.faint or S.full);host.prepare:SetShown(not host.prepare.disabled);host.confirm:SetAlpha(host.confirm.disabled and S.faint or S.full)
  host.confirm:Hide();host.prepare.label:SetText(O.job and "Saving…"or f.confirming and ("Confirm: "..f.action)or f.type=="filters"and "Apply filters"or f.action=="Approve"and "Approve"or "Save changes")
 end
@@ -269,19 +269,19 @@ function O.Build(host)
  host.prepare=W.Button(host.right,"Save changes",function()
   if host.prepare.disabled then return end
   if not O.form then
-   local r=host.snapshot.focus
-   if O.state.view=="Award"then O.Begin("Award points",nil,host.snapshot)
-   elseif r and O.Actions(r)[S.indexBase]then O.Begin(O.Actions(r)[S.indexBase],r,host.snapshot)
+   local r=UI.Held(host,"snapshot").focus
+   if O.state.view=="Award"then O.Begin("Award points",nil,UI.Held(host,"snapshot"))
+   elseif r and O.Actions(r)[S.indexBase]then O.Begin(O.Actions(r)[S.indexBase],r,UI.Held(host,"snapshot"))
    elseif O.state.view=="Audit and access"and O.Admin()then ns.PointsSettings.Open(host.setupHost)
    elseif O.state.view=="Rules"and O.Admin()then ns.PointsSettings.Open(host.setupHost);host.setupHost.pointsBox.choices.step=S.officerSecond;ns.PointsSettings.Draw(host.setupHost.pointsBox)
-   elseif O.state.view=="Discounts"then O.Begin("Add discount",nil,host.snapshot)
-   elseif r then local choices=O.Actions(r);if choices[S.indexBase]then O.Begin(choices[S.indexBase],r,host.snapshot)end end
+   elseif O.state.view=="Discounts"then O.Begin("Add discount",nil,UI.Held(host,"snapshot"))
+   elseif r then local choices=O.Actions(r);if choices[S.indexBase]then O.Begin(choices[S.indexBase],r,UI.Held(host,"snapshot"))end end
    return
   end
-  if not O.Preview(host.snapshot,true)or not O.form then return end
-  if O.form.confirming then O.Confirm(host.snapshot)else O.form.confirming=true;O.UpdateForm(host)end
+  if not O.Preview(UI.Held(host,"snapshot"),true)or not O.form then return end
+  if O.form.confirming then O.Confirm(UI.Held(host,"snapshot"))else O.form.confirming=true;O.UpdateForm(host)end
  end,true);host.prepare:SetWidth(S.pointsPrimaryW);host.prepare:SetPoint("BOTTOMRIGHT",-S.pad,S.pad)
- host.confirm=button(host.right,"Confirm",function()if O.form and O.form.plan then O.Confirm(host.snapshot)end end);host.confirm:Hide()
+ host.confirm=button(host.right,"Confirm",function()if O.form and O.form.plan then O.Confirm(UI.Held(host,"snapshot"))end end);host.confirm:Hide()
  host.cancel=button(host.right,"Back",O.Cancel,S.bankSmallControl);host.cancel:SetPoint("BOTTOMLEFT",S.pad,S.pad)
  host.actions={};host.controls={}
  host.intro=CreateFrame("Frame",nil,host);
@@ -299,12 +299,12 @@ function O.Build(host)
  end
  host.intro.copy=label(host.intro,"Amg Forever or the Guild Master can turn it on.\nPoints count from that moment; earlier donations earn nothing.","small")
  host.intro.copy:SetWidth(S.contentW-S.inset-S.inset);host.intro.copy:SetJustifyH("CENTER");host.intro.copy:SetPoint("TOP",host.intro.steps[S.officerSecond],"BOTTOM",S.zero,-S.section)
- host.setup=W.Button(host.intro,"Set up points",function()if not W.Blocked()and O.Admin()and not host.snapshot.busy then host.setupHost.pointsSetup:GetScript("OnClick")(host.setupHost.pointsSetup)end end,true)
+ host.setup=W.Button(host.intro,"Set up points",function()if not W.Blocked()and O.Admin()and not UI.Held(host,"snapshot").busy then host.setupHost.pointsSetup:GetScript("OnClick")(host.setupHost.pointsSetup)end end,true)
  host.setup:SetPoint("BOTTOMRIGHT",-S.pad,S.pad)
  host.waiting=label(host.intro,"Waiting for setup","small");host.waiting:SetPoint("BOTTOMRIGHT",-S.pad,S.pad);host.waiting.disabled=true;host.waiting:SetAlpha(S.faint)
  host.intro.ask=label(host.intro,"Ask Amg Forever or the Guild Master to set up points.","small");host.intro.ask:SetWidth(S.contentW-S.inset-S.inset);host.intro.ask:SetJustifyH("CENTER");host.intro.ask:SetPoint("TOP",host.intro.copy,"BOTTOM",S.zero,-S.rowGap)
  host.setupHost=CreateFrame("Frame",nil,host);host.setupHost:SetAllPoints();ns.PointsSettings.Build(host.setupHost);host.setupHost.pointsSetup:Hide()
- host.access=button(host.right,"Points settings",function()if O.Admin()and not host.snapshot.busy then host.setupHost.pointsSetup:GetScript("OnClick")(host.setupHost.pointsSetup)end end);host.access:SetPoint("BOTTOMLEFT",S.pad,S.pad+S.buttonH+S.rowGap)
+ host.access=button(host.right,"Points settings",function()if O.Admin()and not UI.Held(host,"snapshot").busy then host.setupHost.pointsSetup:GetScript("OnClick")(host.setupHost.pointsSetup)end end);host.access:SetPoint("BOTTOMLEFT",S.pad,S.pad+S.buttonH+S.rowGap)
  host:SetScript("OnHide",function()O.itemField=nil end)
 end
 local function control(host,index,text,fn)
@@ -485,7 +485,10 @@ O.page={id="officers",title="Officers",icon=T.icon.officers,order=T.order.office
 function O.SyncPage()
  if W.Blocked()then return end
  local entitled=O.Entitled()
- if entitled and not UI.pages.officers then UI.RegisterPage(O.page)
+ if entitled and not UI.pages.officers then
+  O.page.release=O.page.release or function(host)host.snapshot=nil;host.currentViews=nil end
+  O.page.hold=O.page.hold or {snapshot=function()return O.Snapshot()end}
+  UI.RegisterPage(O.page)
  elseif not entitled and UI.pages.officers then
   UI.pages.officers=nil;for i,p in ipairs(UI.ordered)do if p.id=="officers"then table.remove(UI.ordered,i);break end end
   if UI.built.officers then UI.built.officers:Hide()end
@@ -504,7 +507,7 @@ if type(hooksecurefunc)=="function"then
 end
 
 function O.Layout(host)
- local L=ns.Layout;local d=host.snapshot;if not d then return end
+ local L=ns.Layout;local d=UI.Held(host,"snapshot");if not d then return end
  local function p(name,frame,weight,min)return L.Panel(host,name,frame,weight,min)end
  if not host.controlsPanel then
   host.controlsPanel=CreateFrame("Frame",nil,host)

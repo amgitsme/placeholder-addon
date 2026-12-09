@@ -3,7 +3,7 @@ local addonName, ns = ...
 local CreateFrame=ns.Errors.CreateFrame
 local C_Timer=ns.Errors.Timer
 
-local ADDON_VERSION = "0.11.5"
+local ADDON_VERSION = "0.11.8"
 ns.VERSION = ADDON_VERSION
 local AceComm = LibStub("AceComm-3.0")
 
@@ -18,6 +18,13 @@ local generation=0
 local committed=false
 local addonLoaded, playerLoggedIn, playerInWorld = false, false, false
 local runtimeFrames = {}
+-- For /ph mem: how many loading screens this login has seen, and the data of
+-- the guild sessions before the current one (held weakly: alive only if leaked).
+local loadingScreens = 0
+local earlierSessions = setmetatable({}, { __mode = "k" })
+local sessionRoots = {}
+function ns.LoadingScreens() return loadingScreens end
+function ns.EarlierSessions() return earlierSessions end
 local runtimeRelease = {}
 initialize=function(guild)
   ns.ready=false
@@ -33,6 +40,8 @@ initialize=function(guild)
   for _,frame in ipairs(runtimeFrames) do frame:UnregisterAllEvents() end
   for _,release in ipairs(runtimeRelease) do release() end
   runtimeFrames = {};runtimeRelease = {}
+  for _,root in ipairs(sessionRoots) do earlierSessions[root] = true end
+  sessionRoots = {}
   local function live()return guild~=nil and epoch==generation and committed and selectedGuild==guild and IsInGuild()and GetGuildInfo("player")==guild end
   local function after(seconds,fn)C_Timer.After(seconds,function()if live()then fn()end end)end
   local function runtimeFrame(...)
@@ -54,6 +63,7 @@ initialize=function(guild)
   -- SavedVariables are now supplied by the client; bind the module services here.
   local db = ns.Stores.Begin(PlaceholderDB,guild)
   ns.DB = db
+  sessionRoots[#sessionRoots+1] = db
   for _,key in ipairs({"ui","datasets","provenance","professions","professionNames","bank","ledger","points","pointsBackups","errors","debug"})do
     if type(db[key])~="table"then db[key]={}end
   end
@@ -93,15 +103,70 @@ local function migrateIdentity()
 end
 migrateIdentity()
 if guild then ns.Bank.Recover(db, PlaceholderDB, guild, me, identity, GetServerTime()) end
-local function rosterNames()
- identity=ns.Identity.Snapshot()
- local nextMe=ns.Identity.Player(identity)
- if identity.own then me=nextMe end
- if live()then migrateIdentity()end
- if ns.Sync then ns.Sync.me=me;ns.Sync.identity=identity end
- local names={};for _,row in ipairs(identity.rows)do names[#names+1]=row.key end
- return names,identity.complete
+-- Who is in the guild, in which rank, with which note and GUID: compared with
+-- the rows already held, without building anything. While that is unchanged the
+-- roster snapshot stands, and only what moves on its own (level, zone, presence,
+-- the row's place in the client's list) is refreshed in its rows.
+-- The comparison does not depend on the order of the rows: the client moves a
+-- row when its member goes on or offline, and that changes nothing kept here.
+local heldNames,heldRows,heldCount,heldWho,heldFor
+local rosterPass=0
+local function rosterWho()
+ return tostring(type(GetRealmName)=="function"and GetRealmName()or "")..":"..tostring(type(UnitGUID)=="function"and UnitGUID("player")or "")..":"..tostring(type(UnitName)=="function"and UnitName("player")or "")
 end
+local function rosterUnchanged()
+ local count=IsInGuild()and GetNumGuildMembers()or 0
+ if not heldRows or count~=heldCount then return false end
+ rosterPass=rosterPass+1
+ local pass=rosterPass
+ for index=1,count do
+  local v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13,v14,v15,v16,v17,v18,v19,v20=GetGuildRosterInfo(index)
+  local row=heldRows[v1 or false]
+  if not row or row.pass==pass then return false end
+  local v=row.values
+  if v[2]~=v2 or v[3]~=v3 or v[7]~=v7 or v[17]~=v17 then return false end
+  row.pass=pass;row.index=index
+  v[4],v[5],v[6],v[8],v[9],v[10]=v4,v5,v6,v8,v9,v10
+  v[11],v[12],v[13],v[14],v[15],v[16],v[18],v[19],v[20]=v11,v12,v13,v14,v15,v16,v18,v19,v20
+ end
+ return rosterWho()==heldWho
+end
+-- One roster read per roster event and instant: the many callers inside one
+-- handler (a sync message checks access per record) share it.
+local rosterEpoch,readEpoch,readAt,readCount=0,-1,nil,nil
+local rosterChanges=0
+local function holdRows()
+ heldNames,heldRows,heldCount,heldFor={}, {},0,identity
+ for _,row in ipairs(identity.rows)do
+  heldNames[#heldNames+1]=row.key
+  -- Two rows under one name cannot be told apart: such a roster is read in full every time.
+  if heldRows[row.fullName]then heldCount=-1 elseif heldCount>=0 then heldCount=heldCount+1 end
+  heldRows[row.fullName]=row
+ end
+ if heldCount~=(IsInGuild()and GetNumGuildMembers()or 0)then heldCount=-1 end
+end
+local function rosterNames()
+ local count=IsInGuild()and GetNumGuildMembers()or 0
+ if heldNames and readEpoch==rosterEpoch and readAt==GetTime()and readCount==count then return heldNames,identity.complete end
+ -- The website export replaces the snapshot with a fresh one of its own: the
+ -- rows compared and refreshed here must be the rows of the snapshot in use.
+ -- The first read of a session always takes its own snapshot.
+ if heldFor and heldFor~=identity then holdRows()end
+ if not heldFor or not rosterUnchanged()then
+  identity=ns.Identity.Snapshot()
+  local nextMe=ns.Identity.Player(identity)
+  if identity.own then me=nextMe end
+  rosterChanges=rosterChanges+1
+  -- Realm, player GUID and player name as of this snapshot: a change in any of them takes a new one.
+  heldWho=rosterWho()
+  holdRows()
+ end
+ if live()then migrateIdentity()end
+ readEpoch,readAt,readCount=rosterEpoch,GetTime(),count
+ if ns.Sync then ns.Sync.me=me;ns.Sync.identity=identity end
+ return heldNames,identity.complete
+end
+ns.RosterChanged=function()rosterEpoch=rosterEpoch+1 end
 
 local sync = ns.SyncModule.New(identityEnv({
   me = me,
@@ -266,13 +331,43 @@ local function readGuildInformation()
  if type(GetGuildInfoText)~="function"then return nil end
  local ok,text=pcall(GetGuildInfoText);if ok and type(text)=="string"and text~=""then return text end
 end
+-- The access built from one roster snapshot, Guild Information text and rank
+-- names is kept until one of them changes. Nobody may write into it.
+local heldAccess,heldAccessIdentity,heldAccessInfo,heldAccessRanks,heldAccessMe
+-- The website export replaces the roster snapshot with a fresh one on every
+-- attempt. A snapshot with the same realm, own row and roster rows (key, rank,
+-- rank name, note, full name, GUID) yields the same access, so the held one stands.
+local function sameRoster(a,b)
+ if a.realm~=b.realm or a.ownMethod~=b.ownMethod or (a.own and a.own.key)~=(b.own and b.own.key)or #a.rows~=#b.rows then return false end
+ for i,row in ipairs(a.rows)do
+  local other=b.rows[i]
+  if not other or row.key~=other.key or row.rank~=other.rank or row.rankName~=other.rankName or row.note~=other.note or row.fullName~=other.fullName or row.guid~=other.guid then return false end
+ end
+ return true
+end
 local function pointsAccess(snapshot)
  if not snapshot then rosterNames();snapshot=identity end
+ if heldAccess and snapshot~=heldAccessIdentity and snapshot==identity and sameRoster(snapshot,heldAccessIdentity)then heldAccessIdentity=snapshot end
+ local info,ranks=readGuildInformation(),""
+ if type(GuildControlGetRankName)=="function"then for index=0,ns.Points.MAX_RANK do
+  local ok,value=pcall(GuildControlGetRankName,index+1);ranks=ranks.."\n"..(ok and type(value)=="string"and value or "")
+ end end
+ if heldAccess and snapshot==heldAccessIdentity and info==heldAccessInfo and ranks==heldAccessRanks and me==heldAccessMe then
+  return points and points.HeldAccess(heldAccess)or heldAccess
+ end
  local roster={}
  for _,row in ipairs(snapshot.rows)do if type(row.rank)=="number"then roster[row.key]={rank=row.rank,rankName=row.rankName,note=row.note,fullName=row.fullName,guid=row.guid}end end
  local access=ns.Points.AccessSource(roster,readGuildInformation())
  access.identityRows={}
  for _,row in ipairs(snapshot.rows)do access.identityRows[#access.identityRows+1]={key=row.key,fullName=row.fullName}end
+ -- In name order, whatever order the client lists the roster in: the same
+ -- members always give the same access (and the same saved points cache).
+ local ordered=true
+ for i=2,#access.identityRows do if tostring(access.identityRows[i-1].fullName)>tostring(access.identityRows[i].fullName)then ordered=false;break end end
+ if not ordered then table.sort(access.identityRows,function(a,b)
+  local x,y=tostring(a.fullName),tostring(b.fullName)
+  if x==y then return tostring(a.key)<tostring(b.key)end;return x<y
+ end)end
  access.realm=snapshot.realm
  access.playerKey=me
  access.ownMethod=snapshot.ownMethod
@@ -282,6 +377,8 @@ local function pointsAccess(snapshot)
   local ok,value=pcall(GuildControlGetRankName,index+1);if ok and type(value)=="string"and value~=""then access.rankNames[index]=value end
  end end
  for _,row in pairs(roster)do access.rankNames[row.rank]=row.rankName end
+ if snapshot==identity then heldAccess,heldAccessIdentity,heldAccessInfo,heldAccessRanks,heldAccessMe=access,snapshot,info,ranks,me end
+ if points and heldAccess==access then return points.HeldAccess(access)end
  return points and points.EffectiveAccess(access)or access
 end
 -- Display presence never changes the authority/cache fingerprint.
@@ -311,8 +408,17 @@ local function logCall(name, ...)
     return forward(pcall(fn, ...))
   end
 end
-local ledger = ns.BankLedger.New(identityEnv({
+local function windowShown()local f=ns.UI and ns.UI.frame;return f~=nil and f:IsShown()==true end
+local identityPrint=0
+-- A sum: the same members give the same print whatever order the client lists them in.
+for _,row in ipairs(identity.rows)do identityPrint=(identityPrint+ns.Points.Checksum(tostring(row.key)..">"..tostring(row.fullName)))%16777213 end
+local ledger
+local function ledgerEvidence()return db.provenance.banklog or {}end
+ledger = ns.BankLedger.New(identityEnv({
   resolve=function(raw)return identity.Resolve(raw)end,
+  records=function()return db.datasets.banklog or {}end,evidence=ledgerEvidence,identityPrint=identityPrint,
+  sleeps=true,keepAwake=windowShown,
+  beforeChange=function()if points then points.Hold()end end,
   me = me, db = db, now = GetServerTime,
   after = function(s, fn) after(s, fn) end,
   shareOn = function() return ns.UI.db.shareBankScans ~= false end,
@@ -331,7 +437,7 @@ local ledger = ns.BankLedger.New(identityEnv({
   put = function(id, blob) return sync.AddOnlyPut("banklog", id, blob, true) end,
   changed = function()
     ns.UI.RequestRefresh()
-    if points then local entries=ns.BankLedgerClient.View();if entries then points.SetLedger(entries,sync.datasets.banklog.provenance)end end
+    if points then local entries=ns.BankLedgerClient.View();if entries then points.SetLedger(entries,sync.datasets.banklog.provenance,ns.BankLedgerClient.Print())end end
   end,
   print = function(text) print("<placeholder> " .. text) end,
 }))
@@ -346,7 +452,8 @@ sync.RegisterAddOnly("banklog", {
   end,
   onAdd = ledger.Receive,
   onProvenance = function()
-    if points then local entries=ledger.View();if entries then points.SetLedger(entries,sync.datasets.banklog.provenance)end end
+    ledger.EvidenceChanged()
+    if points then local entries=ledger.View();if entries then points.SetLedger(entries,sync.datasets.banklog.provenance,ledger.Print())end end
   end,
   inventoryHas = scanInventoryHas, needEvidence = bankNeedsEvidence,
   canRelay = function(_,_,evidence)
@@ -361,6 +468,16 @@ local function refreshPointsAccess()
  if pending then local tag=ns.Points.ParseTag(readGuildInformation());if tag and tag.tag==pending.tag then db.points.rankNames=pending.rankNames;db.points.pendingSetup=nil end end
  if not points then
   points=ns.Points.New(identityEnv({me=me,db=db,canUse=live,now=GetServerTime,access=pointsAccess,
+   parks=true,keepAwake=windowShown,
+   -- For checking a saved cache: the access of the roster as last read, with no roster read of its own.
+   heldAccess=function()return pointsAccess(identity)end,ledgerPrint=function()return ledger.Print()end,
+   -- The bank rows, held once by the bank ledger. Nil only while it is replaying.
+   ledgerRows=function()
+    local entries=ledger.View()
+    if entries then return entries,ledger.Print(),ledger.Immutable(),ledgerEvidence()end
+    if ledger.Busy()then return nil end
+    return {},"unavailable",true,{}
+   end,
    classify=function(item)
     local get=C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
     if type(get)~="function"then return nil end
@@ -372,9 +489,12 @@ local function refreshPointsAccess()
    after=function(s,fn)after(s,fn)end,guild=function()return guild or ""end,
    changed=function()
     ns.UI.RequestRefresh();ns.Startup.Optional("MemberPoints","Observe")
-    local state=points and points.State()
-    if state and next(state.rules.itemCategories or {})and ns.BankContext and sync.datasets.bank then
+    if points and not points.Busy()and points.HasCategories()and ns.BankContext and sync.datasets.bank then
      for _,r in ipairs(ns.Bank.Items(sync.Records("bank"),ns.BankContext()))do points.ResolveItem(r.itemId)end
+    end
+    -- Bank rows the points have not seen (a rebuilt points state, or rows read from the saved file).
+    if points and not points.Busy()and not ledger.Busy()and points.LedgerApplied()~=ledger.Print()then
+     local entries=ledger.View();if entries then points.SetLedger(entries,ledgerEvidence(),ledger.Print())end
     end
    end,
    records=function()return db.datasets.points or {}end,
@@ -383,7 +503,7 @@ local function refreshPointsAccess()
    refreshRequests=function()sync.OwnRefresh("pointreq")end,
   }))
   ns.PointsClient=points
- else points.SetAccess(pointsAccess())end
+ else points.SetAccess(pointsAccess());if ledger and ledger.Rest then ledger.Rest()end end
 end
 refreshPointsAccess()
 sync.RegisterAddOnly("points",{withSender=true,scope=function()return guild or ""end,
@@ -401,7 +521,7 @@ sync.RegisterDataset("pointreq",{ownOwner=function()return points.RequestOwner()
 points.RequestRecords(sync.Records("pointreq"))
 local function setupAccess()
  local access=pointsAccess()
- if access.source=="public notes"and points then local state=points.State();if state then access.tag.start=state.start end end
+ if access.source=="public notes"and points and not points.Busy()then access=ns.Points.Copy(access);access.tag.start=points.Start()end
  return access
 end
 ns.PointsSetup=ns.Points.Setup(identityEnv({me=me,access=setupAccess,now=GetServerTime,read=readGuildInformation,
@@ -590,6 +710,7 @@ if guild and calendar and ns.Bridge and ns.BridgeExport then
  end
  after(5,parkBridge)
  ns.BridgeClient=bridge
+ ns.ParkedExportBytes=function()return parkedExport and #parkedExport or 0 end
  saveBridge=function()if committed and epoch==generation then bridge.Export()end end
  -- Item names that arrive after a request rebuild the saved export.
  ns.BridgeExport.Rebuild=function()
@@ -617,7 +738,7 @@ local function onRoster(updatePresence)
   if fullyInWorld then bank.GuildChanged();ledger.GuildChanged()end
   refreshPointsAccess()
   ns.Startup.Optional("Officers","SyncPage")
-  if updatePresence then ns.Model.Roster()end
+  if updatePresence then ns.Model.Roster(complete and identity.rows or nil)end
   sync.ScheduleHello()
   if calendar then calendar.Observe()end
   if ns.Craft then ns.Craft.Reconcile() end
@@ -638,7 +759,8 @@ frame:RegisterEvent("GUILD_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_GUILD_UPDATE")
 frame:RegisterEvent("PLAYER_REGEN_DISABLED")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-frame:RegisterEvent("CHAT_MSG_ADDON")
+-- Not CHAT_MSG_ADDON: it fires for every message of every addon. This addon's
+-- own messages arrive through the AceComm callback above.
 frame:RegisterEvent("GUILD_MOTD")
 if ns.Craft then
  for _,event in ipairs({"BAG_UPDATE_DELAYED","BANKFRAME_OPENED","BANKFRAME_CLOSED","PLAYERBANKSLOTS_CHANGED"}) do
@@ -647,13 +769,39 @@ if ns.Craft then
 end
 pcall(frame.RegisterEvent,frame,"GUILD_INFORMATION_UPDATE")
 
+-- Roster updates arrive in bursts and during fights. One read at once when the
+-- last was over a second ago and there is no fight; the rest wait and share one.
+local rosterRanAt,rosterQueued
+local rosterRuns,rosterLongest=0,0
+local function rosterNow()
+  rosterQueued=false;rosterRanAt=GetTime()
+  local started=ns.Points.Clock()
+  onRoster(true)
+  rosterRuns=rosterRuns+1
+  if started and ns.Points.Clock()-started>rosterLongest then rosterLongest=ns.Points.Clock()-started end
+end
+ns.RosterTally=function()
+  return ("Guild roster this session: reads %d, changes %d; longest read %s"):format(rosterRuns,rosterChanges,
+   ns.Points.Clock()and ("%.1f ms"):format(rosterLongest)or "not timed (no clock)")
+end
+local function rosterLater()
+  if InCombatLockdown() then after(1,rosterLater) else rosterNow() end
+end
+local function rosterEvent()
+  if rosterQueued then return end
+  local since=rosterRanAt and GetTime()-rosterRanAt
+  if not InCombatLockdown() and (not since or since>=1 or since<0) then return rosterNow() end
+  rosterQueued=true
+  after(since and since<1 and since>=0 and 1-since or 1,rosterLater)
+end
 frame:SetScript("OnEvent", function(_, event, unit)
+  rosterEpoch=rosterEpoch+1
   if event == "PLAYER_LOGIN" then
     onLogin()
   elseif event == "PLAYER_LEVEL_UP" then
     sync.OwnRefresh("card", false)
   elseif event == "GUILD_ROSTER_UPDATE" then
-    onRoster(true)
+    rosterEvent()
   elseif event == "PLAYER_GUILD_UPDATE" and unit == "player" then
     if not IsInGuild() then sync.SetRoster({})end
     if fullyInWorld then bank.GuildChanged();ledger.GuildChanged()end
@@ -667,7 +815,7 @@ frame:SetScript("OnEvent", function(_, event, unit)
     ns.Toast.Cancel()
     if ns.CraftingView then ns.CraftingView.Tracker() end
     ns.UI.RequestRefresh()
-  elseif event == "PLAYER_REGEN_ENABLED" or event == "GUILD_MOTD" or event == "CHAT_MSG_ADDON" then
+  elseif event == "PLAYER_REGEN_ENABLED" or event == "GUILD_MOTD" then
     if ns.Widgets.Blocked() then ns.Widgets.StopAnimations();ns.Toast.Cancel() end
     if event == "PLAYER_REGEN_ENABLED" then prof.MaybePrompt(); bank.SettingChanged(); ledger.SettingChanged();if calendar then calendar.Observe()end end
     if event=="PLAYER_REGEN_ENABLED" and ns.Craft then ns.Craft.Reconcile();if ns.CraftingView then ns.CraftingView.Tracker() end end
@@ -743,6 +891,7 @@ profFrame:SetScript("OnEvent", function(_, event, recipeID)
     prof.ScanSkillLines(event)
   elseif event == "PLAYER_ENTERING_WORLD" then
     fullyInWorld = true
+    rosterEpoch=rosterEpoch+1
     bank.GuildChanged();ledger.GuildChanged();refreshPointsAccess()
     ns.Startup.Optional("Officers","SyncPage")
     prof.ScanSkillLines(event)
@@ -795,7 +944,28 @@ SlashCmdList["PLACEHOLDER"] = ns.Errors.Wrap("slash:placeholder",function(input)
      if ok and type(kilobytes)=="number" then megabytes=kilobytes/1024 end
     end
     local extra=ns.PointsClient and ns.PointsClient.MemoryOwners and ns.PointsClient.MemoryOwners()
-    for _,line in ipairs(ns.Stores.MemoryLines(megabytes,ns.Stores.Memory(db,ns,extra)))do print("<placeholder> "..line)end
+    -- A full collection first, so a session nothing holds is gone before it is counted.
+    if type(collectgarbage)=="function"then collectgarbage("collect")end
+    local earlier=ns.Stores.Earlier(earlierSessions,PlaceholderDB,ns)
+    local detail={stores={},tallies={},export=ns.ParkedExportBytes and ns.ParkedExportBytes()or 0}
+    if megabytes then
+     UpdateAddOnMemoryUsage()
+     local ok,kilobytes=pcall(GetAddOnMemoryUsage,addonName)
+     if ok and type(kilobytes)=="number" then detail.after=kilobytes/1024 end
+    end
+    local function tally(name,store,rebuilt,word)
+     local t=store and store.tally;if not t then return end
+     local clock=ns.Points.Clock()~=nil
+     detail.tallies[#detail.tallies+1]=("%s this session: wakes %d, parks %d, %s %d; longest single run %s"):format(name,t.wakes,t.parks,word,rebuilt,
+      clock and (t.what and ("%.1f ms (%s)"):format(t.longest,t.what)or "0.0 ms")or "not timed (no clock)")
+    end
+    local pc,lc=ns.PointsClient,ns.BankLedgerClient
+    if pc and pc.Status then detail.stores[#detail.stores+1]="Points: "..pc.Status()end
+    if lc and lc.Status then detail.stores[#detail.stores+1]="Bank ledger: "..lc.Status()end
+    tally("Points",pc,pc and pc.tally and pc.tally.rebuilds or 0,"rebuilds")
+    tally("Bank ledger",lc,lc and lc.replayCount or 0,"replays")
+    if ns.RosterTally then detail.tallies[#detail.tallies+1]=ns.RosterTally()end
+    for _,line in ipairs(ns.Stores.MemoryLines(megabytes,ns.Stores.Memory(db,ns,extra),loadingScreens,earlier,detail))do print("<placeholder> "..line)end
   elseif command == "officers" then
     if ns.Officers and ns.Officers.Entitled()then ns.UI.Open();ns.UI.SelectPage("officers")end
   elseif command == "find" then
@@ -843,7 +1013,8 @@ observer:SetScript("OnEvent",function(_,event,unit)
   if parkedExport and type(root)=="table"and type(root.bridge)=="table"and rawget(root.bridge,"export")==nil then
    rawset(root.bridge,"export",parkedTable.export or ns.Stores.Unpack(parkedExport))
   end
-  if event=="PLAYER_LOGOUT"then return end
+  if event=="PLAYER_LOGOUT"then ns.Stores.WriteOnce(root);return end
+  loadingScreens=loadingScreens+1
  end
  if event=="PLAYER_GUILD_UPDATE"and unit~="player"then return end
  if event=="PLAYER_LOGIN"then

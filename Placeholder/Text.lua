@@ -37,9 +37,9 @@ function X.Bind(f)
    font=select(1,native:GetFont())
   end
   if font==appliedFont and size==appliedSize and flags==appliedFlags and native==appliedObject then return end
-  local color={self:GetTextColor()}
+  local r,g,b,a=self:GetTextColor()
   if native then self:SetFontObject(native)end
-  setFont(self,font,size,flags);self:SetTextColor(unpack(color))
+  setFont(self,font,size,flags);self:SetTextColor(r,g,b,a)
   appliedFont,appliedSize,appliedFlags,appliedObject=font,size,flags,native
  end
  f.placeholderRefreshFont=function(self)choose(self,self:GetText())end

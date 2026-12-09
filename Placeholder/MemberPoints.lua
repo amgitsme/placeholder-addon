@@ -5,6 +5,13 @@ local S=T.s
 local R={requestMode="Open"};ns.MemberPoints=R
 function R.Number(value)return string.format("%.0f",value)end
 function R.State()return ns.PointsClient and ns.PointsClient.State()end
+-- For readers of the rules, the start and the player's own balance only.
+function R.Lite()
+ local client=ns.PointsClient;if not client then return nil end
+ local s=client.Lite and client.Lite()
+ if s then return s end
+ return client.State()
+end
 function R.Started(s)return s and P.Status(s)=="started"end
 function R.Time(at)
  if not at or at<=S.zero then return nil end

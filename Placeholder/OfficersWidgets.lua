@@ -197,7 +197,7 @@ function O.List(parent,width,height,primary,bind)
     e:ClearFocus()
     -- Regenerate rows from the latest form/guide before moving the viewport.
     UI.Refresh();box:ScrollToElementDataIndex(i)
-    for _,row in pairs(self.liveRows)do if row:IsVisible()and row.entry.id==r.id then row.edit:SetFocus();return true end end
+    for _,row in pairs(self.liveRows)do if row:IsVisible()and row.entry and row.entry.id==r.id then row.edit:SetFocus();return true end end
    end
   end
   return false
@@ -265,7 +265,7 @@ function O.FormList(parent)
   for i,band in ipairs(self.rows)do
    if band.first.key==key or band.second and band.second.key==key then
     self.box:ScrollToElementDataIndex(i)
-    for _,row in ipairs(self.fieldRows or {})do if row.entry.key==key then row.edit:SetFocus();return end end
+    for _,row in ipairs(self.fieldRows or {})do if row.entry and row.entry.key==key then row.edit:SetFocus();return end end
    end
   end
  end

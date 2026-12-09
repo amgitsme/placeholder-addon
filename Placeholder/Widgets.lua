@@ -5,7 +5,11 @@ local T,S=ns.Theme,ns.Theme.s
 local W={ animations={} };ns.Widgets=W
 -- Lay out only present content. ScrollBox uses the same result as the painted row.
 function W.Rhythm(row,lines,bar,icon,inset)
- local heights,previous={},nil
+ -- The row's own record of what it laid out is reused on every repaint.
+ local rhythm=row.rhythm
+ if not rhythm or not rhythm.lines then rhythm={lines={}};row.rhythm=rhythm end
+ local heights,previous=rhythm.lines,nil
+ for i=#heights,1,-1 do heights[i]=nil end
  local text=S.zero
  for _,f in ipairs(lines) do
   local present=f:GetText()~=""
@@ -30,7 +34,7 @@ function W.Rhythm(row,lines,bar,icon,inset)
   local first=lines[S.indexBase];first:ClearAllPoints();first:SetPoint("TOPLEFT",inset or S.pad,-S.rowPad-(art-text)*S.half)
   if icon then icon:ClearAllPoints();icon:SetPoint("TOPLEFT",S.pad,-S.rowPad) end
  end
- row:SetHeight(h);row.rhythm={lines=heights,bar=bar and bar:IsShown() and bar:GetHeight() or nil,icon=art}
+ row:SetHeight(h);rhythm.bar=bar and bar:IsShown() and bar:GetHeight() or nil;rhythm.icon=art
  return h
 end
 function W.Blocked()
@@ -564,6 +568,15 @@ function W.NativeList(host,extent)
  bar:SetWidth(S.scrollbar);bar:SetPoint("TOPRIGHT");bar:SetPoint("BOTTOMRIGHT")
  local view=CreateScrollBoxListLinearView();view:SetElementExtent(extent)
  host.box,host.scrollBar=box,bar
+ W.lists[#W.lists+1]=host
+ -- Released: the client's provider holds no rows; the scroll place is kept.
+ function host:Release()
+  if self.listReleased or not self.scrollRows then return end
+  self.listReleased=true;self.heldScroll=bar:GetScrollPercentage()
+  self.rows=nil;self.snapshot=nil
+  box:SetDataProvider(CreateDataProvider({}),false)
+  for _,row in pairs(self.liveRows or W.noRows)do W.Unbind(row)end
+ end
  return box,bar,view
 end
 -- Native ScrollBox adapter for pooled list views. Snapshot measured prefixes
@@ -574,13 +587,14 @@ function W.ScrollProvider(host,rows,subject,identity,extent)
  local same=previous and previous.subject==subject
  local oldIndex,anchor=S.indexBase
  if same then
-  local offset=bar:GetScrollPercentage()*math.max(S.zero,previous.total-previous.height)
+  local offset=(host.heldScroll or bar:GetScrollPercentage())*math.max(S.zero,previous.total-previous.height)
   for i=S.officerSecond,#previous.ids do
    if previous.starts[i]>offset+S.half then break end
    oldIndex=i
   end
   anchor=previous.ids[oldIndex]
  end
+ local released=host.listReleased;host.listReleased=nil;host.heldScroll=nil
  local starts,ids,total,target={},{},S.zero,nil
  for i,row in ipairs(rows)do
   starts[i]=total;ids[i]=identity(row,i)
@@ -590,13 +604,27 @@ function W.ScrollProvider(host,rows,subject,identity,extent)
  host.scrollRows={starts=starts,ids=ids,total=total,subject=subject,height=host:GetHeight()}
  host.contentExtent=total;host.scrollViewport=host:GetHeight()
  box:SetDataProvider(CreateDataProvider(rows),same==true)
- if same and target and (target~=oldIndex or starts[target]~=previous.starts[oldIndex]) then box:ScrollToElementDataIndex(target) end
+ if same and target and (released and target>S.indexBase or target~=oldIndex or starts[target]~=previous.starts[oldIndex]) then box:ScrollToElementDataIndex(target) end
  bar:SetShown(total>host.scrollViewport+S.pixel)
 end
 function W.RowIdentity(row,index)
  return row.id or row.key or row.recipeId or row.itemId or row.line or row.tab or row.name or row.title or index
 end
 
+W.lists={};W.noRows={}
+-- The one field a row's handlers read the row's current record from.
+W.recordFields={"record","entry","member","data"}
+function W.Unbind(row)
+ if not row then return end
+ for _,key in ipairs(W.recordFields)do if row[key]~=nil then row[key]=nil end end
+end
+function W.ReleaseLists(root)
+ for _,list in ipairs(W.lists)do
+  local p=list
+  while p and p~=root do p=p:GetParent()end
+  if p then list:Release()end
+ end
+end
 -- Variable-height list with discrete scrolling. The slider, wheel and arrows
 -- all select the same first row, so the viewport cannot slice a record.
 function W.WholeList(parent,build,bind,identity,fixedExtent)
@@ -620,7 +648,16 @@ function W.WholeList(parent,build,bind,identity,fixedExtent)
  local upIcon=W.Symbol(up,"chevron");upIcon:SetPoint("CENTER");upIcon:SetRotation(math.pi*S.half)
  local downIcon=W.Symbol(down,"chevron");downIcon:SetPoint("CENTER");downIcon:SetRotation(-math.pi*S.half)
  list.box=box;list.scrollBar=bar;list.slider=slider;list.up=up;list.down=down
- box.pool={};box.created=S.zero;list.liveRows={};list.first=S.indexBase;list.rows={};list.heights={}
+ box.pool={};box.created=S.zero;list.liveRows={};list.first=S.indexBase;list.rows=W.noRows;list.heights={}
+ W.lists[#W.lists+1]=list
+ -- A released list is an empty list: no rows, no snapshot, every pooled row
+ -- hidden with no record. Its place (subject, anchor) is kept for the next fill.
+ function list:Release()
+  self.rows=W.noRows;self.snapshot=nil;self.released=true
+  for i=#self.heights,1,-1 do self.heights[i]=nil end
+  for _,frame in ipairs(box.pool)do frame:Hide();W.Unbind(frame.row)end
+  W.Unbind(measure)
+ end
  function list:Render()
   local first=self.rows[self.first]
   self.anchor=first and identity(first,self.first)
@@ -643,6 +680,7 @@ function W.WholeList(parent,build,bind,identity,fixedExtent)
   for i=slot,#box.pool do box.pool[i]:Hide()end
  end
  function list:ScrollTo(index)
+  if self.released then return end -- nothing to scroll; the place is kept for the next fill
   local first=math.max(1,math.min(self.lastStart or 1,math.floor(index+S.half)))
   if self.first==first then return end
   local field=W.FocusedField(self);if field then field:ClearFocus()end
@@ -666,6 +704,8 @@ function W.WholeList(parent,build,bind,identity,fixedExtent)
  end
  function list:Refresh(rows,snapshot,subject)
   if W.FocusedField(self)then return end
+  if self.released and rows==W.noRows then return end
+  self.released=nil
   local keep=self.subject==subject
   local anchor=keep and self.anchor
   self.rows,self.snapshot,self.subject=rows,snapshot,subject
@@ -703,6 +743,7 @@ function W.WholeList(parent,build,bind,identity,fixedExtent)
  function list:Resize(w,h)
   if self.measuredWidth==w and self.measuredHeight==h then return end
   self:SetSize(w,h)
+  if self.released then self.measuredWidth,self.measuredHeight=nil,nil;return end
   self:Refresh(self.rows,self.snapshot,self.subject)
  end
  return list

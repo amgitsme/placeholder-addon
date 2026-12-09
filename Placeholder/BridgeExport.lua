@@ -81,6 +81,14 @@ function E.ItemIcons()
  return function(id) return read(id).icon end, name
 end
 
+-- Ask the client for one item's name without building anything.
+function E.Meet(id)
+ local get = C_Item and C_Item.GetItemInfo or GetItemInfo
+ if type(get) ~= "function" then return end
+ local ok, name = pcall(get, id)
+ if ok and not realName(name) then await(id) end
+end
+
 function E.Fields(row, fields)
  local out = {}
  for field in fields:gmatch("%S+") do out[field] = copy(row[field]) end

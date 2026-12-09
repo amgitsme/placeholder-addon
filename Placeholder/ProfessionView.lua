@@ -257,12 +257,17 @@ function V.Row(parent,width,height,titleLines)
  row:SetScript("OnHide",function() if GameTooltip:GetOwner()==row then GameTooltip:Hide() end end)
  return row
 end
+-- Row handlers read the row's current record from row.record.
+function V.CrafterClick(row)
+ local c=row.record;if not c then return end
+ V.state.crafter=c.name;V.Refresh();V.OpenCrafter(c.name)
+end
 function V.LayoutRow(row,entry,bind)
  row.title.gameName=true;row.details=nil;row.own:Hide();row.status:Hide();row.textInset=S.pad;row.icon:Hide()
  row.title:ClearAllPoints();row.title:SetPoint("TOPLEFT",S.pad,-S.rowPad)
  row.title:SetWidth(row:GetWidth()-S.pad-S.pad)
  row.title:SetFont(T.font.text,T.type.small,"");row.count:SetText("");row.meta:SetText("")
- row.title:SetTextColor(unpack(T.color.text));row:Rank(nil);bind(row,entry)
+ row.title:SetTextColor(unpack(T.color.text));row:Rank(nil);row.record=entry;bind(row,entry)
  local count=row.count:GetText() or ""
  local meta=(row.meta:GetText() or "")~=""
  local contentWidth=row:GetWidth()-row.textInset-S.pad
@@ -342,7 +347,7 @@ local function crafter(row,c)
  row.status:Show();row.status:SetVertexColor(unpack(c.online and T.color.online or T.color.locked))
  row.meta:SetText(c.scanned==false and "Not scanned" or c.recipeCount and V.Plural(c.recipeCount,"recipe") or "Knows recipe")
  row:Rank(c.rank,c.max);row:Select(V.state.crafter==c.name);row.tip=c.name.."\n"..row.meta:GetText()
- row:SetScript("OnClick",function() V.state.crafter=c.name;V.Refresh();V.OpenCrafter(c.name) end)
+ row.record=c;row:SetScript("OnClick",V.CrafterClick)
 end
 local emptyText={
  shared={"No professions shared yet","Guild professions appear here when members share them."},

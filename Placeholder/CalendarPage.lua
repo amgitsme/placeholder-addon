@@ -104,16 +104,19 @@ local function buildEventList(parent,onPick,host)
  local cellHeighteight=Metrics.eventRowH
  local list=W.WholeList(parent,function(owner)
   local row=button(owner,"",function()end)
+  -- Set once per row: the handler reads the row's current record.
+  row:SetScript("OnClick",function(self)if self.entry and not W.Blocked()then onPick(self.entry)end end)
   row:SetHeight(cellHeighteight-S.rowGap);row.label:Hide()
   row.title=label(row,"","body");row.time=label(row,"","small");row.meta=label(row,"","small",true)
   if host and SignView then
    row.quick=button(row,"Sign up",function()
     local event=row.entry
+    if not event then return end
     if client().MySignup(event) then onPick(event);SignView.OpenForm(host,event)
     else quickSign(host,event)end
    end,false,Metrics.quickSignW)
    W.Tip(row.quick,function()
-    return client().MySignup(row.entry) and "Edit your sign-up." or "Sign up with your character details and equipped gear."
+    return row.entry and client().MySignup(row.entry) and "Edit your sign-up." or "Sign up with your character details and equipped gear."
    end)
   end
   return row
@@ -134,7 +137,6 @@ local function buildEventList(parent,onPick,host)
   y=y+caption(row.title,row,S.rowPad,y,w,r.title)+S.lineGap
   y=y+caption(row.time,row,S.rowPad,y,w,when(r))+S.lineGap
   caption(row.meta,row,S.rowPad,y,w,description(r))
-  row:SetScript("OnClick",function()if not W.Blocked()then onPick(r)end end)
  end,identity,cellHeighteight)
  list.endGap=S.rowGap
  return list,cellHeighteight
@@ -176,8 +178,10 @@ local function makeChip(parent,click)
  chip.label:Hide()
  chip.title=label(chip,"","small")
  chip.server=label(chip,"","small",true);chip.localTime=label(chip,"","small",true)
- for _,f in ipairs({chip.server,chip.localTime})do f:SetFont(T.font.display,Metrics.chipTimeSize,"")end
- for _,f in ipairs({chip.title,chip.server,chip.localTime})do f:SetWordWrap(false);f:SetNonSpaceWrap(false)end
+ chip.server:SetFont(T.font.display,Metrics.chipTimeSize,"");chip.localTime:SetFont(T.font.display,Metrics.chipTimeSize,"")
+ chip.title:SetWordWrap(false);chip.title:SetNonSpaceWrap(false)
+ chip.server:SetWordWrap(false);chip.server:SetNonSpaceWrap(false)
+ chip.localTime:SetWordWrap(false);chip.localTime:SetNonSpaceWrap(false)
  chip:SetClipsChildren(true)
  return chip
 end
@@ -190,12 +194,8 @@ local function buildMonth(host)
   local cell=surface(m)
   cell.number=label(cell,"","small")
   cell.today=W.FocusRing(cell)
+  -- A day's event chips are made the first time that day has an event to show.
   cell.chips={}
-  for j=S.indexBase,Metrics.chipsPerDay do
-   local b
-   b=makeChip(cell,function()if b.entry then openRow(host,b.entry)end end)
-   cell.chips[j]=b
-  end
   cell.more=button(cell,"",function()host.day=cell.day;host.selection=nil;refresh()end)
   m.cells[i]=cell
  end
@@ -238,9 +238,15 @@ local function month(host,y,width,height,year,month,today)
    local moreH=Metrics.moreH
    local fit=math.min(Metrics.chipsPerDay,math.max(0,math.floor((cellHeight-first-S.grid)/(chipH+S.grid))))
    if #rows>fit then fit=math.min(fit,math.max(0,math.floor((cellHeight-first-moreH-S.grid)/(chipH+S.grid))))end
-   for j,b in ipairs(cell.chips)do
+   for j=S.indexBase,Metrics.chipsPerDay do
     local row=j<=fit and rows[j]or nil
-    b.entry=row;b:SetShown(row~=nil)
+    local b=cell.chips[j]
+    if row and not b then
+     local chip
+     chip=makeChip(cell,function()if chip.entry then openRow(host,chip.entry)end end)
+     cell.chips[j]=chip;b=chip
+    end
+    if b then b.entry=row;b:SetShown(row~=nil)end
     if row then
      L.Place(b,cell,S.grid,first+(j-1)*(chipH+S.grid),column-S.grid-S.grid,chipH)
      local w=b:GetWidth()-S.grid-S.grid
@@ -888,9 +894,10 @@ local function rightsPanel(host)
 end
 function V.OfficerBuild(owner)
  local host=create("Frame",nil,owner)
+ local function pendingClick(row)if row.entry and not W.Blocked()then openRow(host,row.entry)end end
  host.list=W.Table(host,"Pending events",{"Event","Organiser","Date"},Metrics.queueColumns,function(row,r)
   return {r.title,r.event.organiser,D.ShortDay(r.at+r.offset)},r.title.."\n"..when(r),{true,true},function()
-   row:SetScript("OnClick",function()if not W.Blocked()then openRow(host,r)end end)
+   row:SetScript("OnClick",pendingClick)
   end
  end)
  host.detail=buildDetail(host,host)
@@ -961,7 +968,7 @@ function V.OfficerLayout(owner,body,mode)
    x=inline(panel.save,panel,x,top,Metrics.rulesSaveW)
    x=inline(panel.defaults,panel,x,top,Metrics.defaultsW)
   end
-  local back=owner.snapshot.started and ns.Officers.PointsEntitled()
+  local back=ns.UI.Held(owner,"snapshot").started and ns.Officers.PointsEntitled()
   panel.back:SetShown(not not back)
   if back then inline(panel.back,panel,x,top,Metrics.rulesBackW)end
   if editable or back then top=top+S.buttonH+S.rowGap end

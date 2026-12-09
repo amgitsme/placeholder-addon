@@ -3,7 +3,7 @@
 ## AddonCompartmentFunc: Placeholder_OnAddonCompartmentClick
 ## IconTexture: Interface\AddOns\Placeholder\Media\Logo\Unfilled-Framed-64.tga
 ## Notes: Guild addon sync core. Shares each member's own character card between guild members who have the addon.
-## Version: 0.11.5
+## Version: 0.11.8
 ## SavedVariables: PlaceholderDB
 
 Startup.lua

@@ -14,9 +14,9 @@ local function requestRow(row,r,d)
  local item=O.Item(r.item)
  local confirming=R.confirm and R.confirm.cancel==r.id
  if not row.cancel then
-  row.cancel=button(row,"Cancel",function()R.CancelRequest(row.entry.id)end)
+  row.cancel=button(row,"Cancel",function()if row.entry then R.CancelRequest(row.entry.id)end end)
   row.confirmButton=button(row,"Confirm",function()
-   if R.confirm and R.confirm.cancel==row.entry.id then R.Confirm()end
+   if R.confirm and row.entry and R.confirm.cancel==row.entry.id then R.Confirm()end
   end,true)
  end
  local status=statusWords[r.status]or r.status

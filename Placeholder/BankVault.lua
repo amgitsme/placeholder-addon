@@ -89,6 +89,9 @@ function C.Facts(s,header,now,member,cart)
  return d
 end
 
+-- The vault's facts are built from the live points state during a bank refresh;
+-- after a release a reader gets them back through the page accessor or returns.
+local function held(host)return ns.UI.Held(host,"vaultData")end
 local function facts(s,header,now)
  local d=C.Facts(s,header,now,ns.Sync.me,C.Cart())
  d.scope,d.officer=scope(),O.Entitled()
@@ -236,7 +239,7 @@ local function clearResult(d)
 end
 
 local function add(host,item,quantity)
- local d=host.vaultData
+ local d=held(host);if not d then return end
  if d.busy or C.order or quantity<1 or quantity>C.Maximum(d,item,true)then return end
  local line=find(d.cart,item)
  if line and line.filed then return end
@@ -250,7 +253,7 @@ end
 
 function C.Click(host,cell,mouse)
  if W.Blocked()or cell.slot.empty then return end
- local d=host.vaultData
+ local d=held(host);if not d then return end
  local q=C.Quote(d,cell.slot.itemId)
  if mouse=="RightButton" and not d.officer then return end
  if mouse~="RightButton" and IsShiftKeyDown and IsShiftKeyDown()then
@@ -271,7 +274,7 @@ local function itemRuleText(q)
 end
 
 function C.BindSlot(host,cell,entry)
- local d=host.vaultData
+ local d=held(host);if not d then return end
  local q=not entry.empty and C.Quote(d,entry.itemId)
  local own=q and q.source:match("^item:")~=nil
  local eligible=q and q.eligible
@@ -349,7 +352,7 @@ local function editField(parent,text,numeric)
 end
 
 function C.BeginPrice(host)
- local d=host.vaultData
+ local d=held(host);if not d then return end
  local choice=host.vaultChoice
  if not d.officer or not d.state or not choice or d.busy or C.priceJob then return end
  local q=C.Quote(d,choice.item)
@@ -367,7 +370,7 @@ function C.BeginPrice(host)
 end
 
 local function savePrice(host,inherit)
- local d=host.vaultData
+ local d=held(host);if not d then return end
  local x=host.vaultChoice
  if not d.officer or not d.state or not x or d.busy or C.priceJob then return end
  local p=host.vaultPopover
@@ -402,7 +405,7 @@ local function savePrice(host,inherit)
 end
 
 local function request(host)
- local d=host.vaultData
+ local d=held(host);if not d then return end
  local total=C.Totals(d)
  if d.busy or C.order or total.reason or total.count==0 then return end
  local lines={}
@@ -424,9 +427,10 @@ local function request(host)
 end
 
 local function setQuantity(host,r,delta)
- if not r or host.vaultData.busy or r.line.filed or C.order then return end
+ local d=held(host)
+ if not r or not d or d.busy or r.line.filed or C.order then return end
  local n=r.line.quantity+delta
- if n<1 or delta>0 and n>C.Maximum(host.vaultData,r.line.item,false)then return end
+ if n<1 or delta>0 and n>C.Maximum(d,r.line.item,false)then return end
  r.line.quantity=n
  host.checkoutConfirm=nil
  V.Refresh()
@@ -444,7 +448,8 @@ local function checkoutRow(parent,host)
  row.remove=action(row,"×",function()
   local r=row.entry
   if C.order or not r then return end
-  local cart=host.vaultData.cart
+  local d=held(host);if not d then return end
+  local cart=d.cart
   local _,i=find(cart,r.line.item)
   if i then table.remove(cart,i)end
   host.checkoutConfirm=nil
@@ -500,19 +505,22 @@ function C.Build(host)
  p.result=caption(p,"","caps");p.result:SetWordWrap(true);p.result:SetTextColor(unpack(T.color.queued))
  p.qty=stepper(p,function(delta)
   local x=host.vaultChoice
-  x.quantity=math.min(C.Maximum(host.vaultData,x.item,true),math.max(1,x.quantity+delta));V.Refresh()
+  local d=held(host);if not x or not d then return end
+  x.quantity=math.min(C.Maximum(d,x.item,true),math.max(1,x.quantity+delta));V.Refresh()
  end)
  p.quantity=editField(p,"Quantity",true);p.qty.value:Hide()
  p.quantity:SetScript("OnEditFocusLost",function(self)
   local x=host.vaultChoice
   if not x or x.priceMode then return end
-  x.quantity=math.min(C.Maximum(host.vaultData,x.item,true),math.max(1,math.floor(tonumber(self:GetText()) or 1)))
+  local d=held(host);if not d then return end
+  x.quantity=math.min(C.Maximum(d,x.item,true),math.max(1,math.floor(tonumber(self:GetText()) or 1)))
   V.Refresh()
  end)
  p.add=action(p,"Add to checkout",function()
   local x=host.vaultChoice
   local n=math.floor(tonumber(p.quantity:GetText()) or 1)
-  add(host,x.item,math.max(1,math.min(C.Maximum(host.vaultData,x.item,true),n)))
+  local d=held(host);if not x or not d then return end
+  add(host,x.item,math.max(1,math.min(C.Maximum(d,x.item,true),n)))
  end)
  p.edit=action(p,"Set price",function()C.BeginPrice(host)end)
  p.cost=editField(p,"Points each",true)
@@ -615,7 +623,8 @@ local function placeField(field,parent,x,y,wide)
 end
 
 function C.LayoutPopover(host)
- local d,p,x=host.vaultData,host.vaultPopover,host.vaultChoice
+ local d,p,x=held(host),host.vaultPopover,host.vaultChoice
+ if not d then return end
  local anchor=d.anchor
  if not x or not anchor or not anchor:IsVisible() then p:Hide();return end
  local q=C.Quote(d,x.item)

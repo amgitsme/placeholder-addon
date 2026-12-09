@@ -181,4 +181,15 @@ UI.RegisterPage{
 }
 UI.pages.bank.layout=function(host)ns.Layout.BankModes(host);if V.state.mode=='Rewards'and ns.MemberPoints and ns.MemberPoints.Layout then ns.MemberPoints.Layout(host)else V.Layout(host)end end
 
+UI.pages.bank.release=function(host)
+ host.snapshot=nil;host.vaultData=nil;host.vaultDeadline=nil
+ -- The donor valuation closes over the points state; Donors sets it again on every draw.
+ V.valueFunction=V.Value
+ if host.rewards then host.rewards.snapshot=nil end
+end
+UI.pages.bank.hold={snapshot=function(frame,root)
+ if frame==root then return V.Snapshot()end
+ return ns.MemberPoints and ns.MemberPoints.Snapshot and ns.MemberPoints.Snapshot()
+end}
+
 do local _,loadedNS=...; loadedNS.LoadedFiles=loadedNS.LoadedFiles or {}; loadedNS.LoadedFiles["BankPage.lua"]=true end
