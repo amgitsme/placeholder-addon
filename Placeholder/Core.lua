@@ -3,7 +3,7 @@ local addonName, ns = ...
 local CreateFrame=ns.Errors.CreateFrame
 local C_Timer=ns.Errors.Timer
 
-local ADDON_VERSION = "0.11.13"
+local ADDON_VERSION = "0.11.14"
 ns.VERSION = ADDON_VERSION
 local AceComm = LibStub("AceComm-3.0")
 
@@ -168,7 +168,28 @@ local function rosterNames()
 end
 ns.RosterChanged=function()rosterEpoch=rosterEpoch+1 end
 
-local sync = ns.SyncModule.New(identityEnv({
+-- Presence is read from the member's own roster row at the moment of sending;
+-- the row's place is remembered, and searched for again when the client moves it.
+local rosterPlace={}
+local function memberOnline(key)
+  local place=rosterPlace[key]
+  if place then
+    local name,_,_,_,_,_,_,_,online=GetGuildRosterInfo(place.index)
+    if name==place.name then return online==true end
+  end
+  local realm=GetRealmName and GetRealmName()
+  for index=1,IsInGuild()and GetNumGuildMembers()or 0 do
+    local name,_,_,_,_,_,_,_,online=GetGuildRosterInfo(index)
+    if name and ns.Identity.Character(name,realm)==key then
+      rosterPlace[key]={index=index,name=name}
+      return online==true
+    end
+  end
+  return false
+end
+
+local sync
+sync = ns.SyncModule.New(identityEnv({
   me = me,
   identity = identity,
   addonVersion = ADDON_VERSION,
@@ -180,14 +201,32 @@ local sync = ns.SyncModule.New(identityEnv({
   after=function(seconds,fn)after(seconds,fn,"timer Sync")end,
   random = function(lo, hi) return math.random(lo, hi) end,
   isLocked = lockdown,
+  online = memberOnline,
+  clock = function() return GetTime() end,
   transmit = function(dist, target, text, onChunk, entry)
-    AceComm:SendCommMessage(ns.SyncModule.PREFIX, text, dist, ns.Sync and ns.Sync.Target(target)or target, "NORMAL", ns.Errors.Wrap("comm:chunk",function(e, sent, total, didSend)
+    local to=ns.Sync and ns.Sync.Target(target)or target
+    local canSend=live
+    -- Asked again for every chunk: a long message can outlast its recipient.
+    if dist=="WHISPER"then canSend=function()
+      if not live()then return false end
+      if entry.offline or not sync.CanWhisper(target)then entry.offline=true;return false end
+      sync.NoteWhisper(to)
+      return true
+    end end
+    AceComm:SendCommMessage(ns.SyncModule.PREFIX, text, dist, to, "NORMAL", ns.Errors.Wrap("comm:chunk",function(e, sent, total, didSend)
       onChunk(e, sent, total, didSend)
       if sent >= total then ns.UI.Notice() end
-    end), entry, live)
+    end), entry, canSend)
   end,
 }))
 ns.Sync = sync
+-- A roster a few seconds stale can still let one whisper out; hide the game's
+-- answer to it, and only that.
+if not ns.NotFoundFilter then
+  ns.NotFoundFilter=function(_,_,message)return ns.Sync~=nil and ns.Sync.HidesNotFound(message)end
+  local addFilter=ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter or ChatFrame_AddMessageEventFilter
+  if type(addFilter)=="function"then addFilter("CHAT_MSG_SYSTEM",ns.NotFoundFilter)end
+end
 
 -- Professions: the client is only read here (see Professions.lua for the rules).
 local function tradeCall(name, ...)
@@ -760,7 +799,7 @@ local function onLogin()
 end
 local function onRoster(updatePresence)
   local names,complete=rosterNames()
-  if complete then sync.SetRoster(names)end
+  if complete then sync.SetRoster(names);sync.DropOffline()end
   if fullyInWorld then bank.GuildChanged();ledger.GuildChanged()end
   refreshPointsAccess()
   ns.Startup.Optional("Officers","SyncPage")

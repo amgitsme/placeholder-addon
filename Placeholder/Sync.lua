@@ -8,6 +8,8 @@
 -- env.after(s, fn)  one-shot timer
 -- env.random(lo,hi) integer
 -- env.isLocked()    true while chat messaging is locked down
+-- env.online(name)  optional; false when the guild roster shows name offline or absent
+-- env.clock()       optional; seconds, for the "player not found" line
 -- env.transmit(dist, target, text, onChunk, entry)
 --                   sends text through AceComm; onChunk(entry, sent, total, didSend)
 local addonName, ns = ...
@@ -21,6 +23,7 @@ local PROTOCOL = Protocol.MAJOR
 local BROADCAST_GAP = 30     -- seconds between own-change broadcasts per dataset
 local LOCK_POLL = 5          -- seconds between lockdown checks while a queue waits
 local RETRY_BACKOFF = 5      -- seconds before a lockdown-refused send is retried once
+local NOT_FOUND_WINDOW = 5   -- seconds a "player not found" line is ours after a whisper
 
 Sync.PREFIX = PREFIX
 
@@ -37,7 +40,7 @@ function Sync.New(env)
     broadcastArmed = {},
     helloArmed = false,
     pollArmed = false,
-    counters = { ambiguous = 0, sent = 0, failed = 0, ignoredNewer = 0, ignoredRoster = 0, ignoredCodec = 0, refused = 0, requeued = 0 },
+    counters = { ambiguous = 0, sent = 0, failed = 0, ignoredNewer = 0, ignoredRoster = 0, ignoredCodec = 0, refused = 0, requeued = 0, dropped = 0 },
     lastSync = nil,
   }
   env.db = env.db or {}
@@ -372,6 +375,46 @@ function Sync.New(env)
     end)
   end
 
+  -- Offline recipients ---------------------------------------------------------
+
+  -- The game answers a whisper to an absent player with a chat line, so none is
+  -- handed to it. Nothing is kept for later: their HELLO at login restarts sync.
+  function S.CanWhisper(target)
+    return not env.online or env.online(target) == true
+  end
+
+  function S.DropOffline()
+    local queue, kept = S.queues.WHISPER, {}
+    for _, entry in ipairs(queue) do
+      if S.CanWhisper(entry.target) then kept[#kept + 1] = entry
+      else S.counters.dropped = S.counters.dropped + 1 end
+    end
+    if #kept ~= #queue then S.queues.WHISPER = kept end
+  end
+
+  -- Names whispered lately, as sent and without the realm.
+  local whispered = {}
+  local function clock() return env.clock and env.clock() or env.now() end
+  function S.NoteWhisper(name)
+    local at = clock()
+    whispered[name] = at
+    whispered[name:match("^([^%-]+)") or name] = at
+  end
+
+  local notFoundFormat, notFoundPattern
+  function S.HidesNotFound(message)
+    if issecretvalue and issecretvalue(message) then return false end
+    local format = ERR_CHAT_PLAYER_NOT_FOUND_S
+    if type(message) ~= "string" or type(format) ~= "string" then return false end
+    if format ~= notFoundFormat then
+      local literal = format:gsub("%%%d?%$?s", "\1"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+      notFoundFormat, notFoundPattern = format, "^" .. literal:gsub("\1", "(.+)") .. "$"
+    end
+    local name = message:match(notFoundPattern)
+    local at = name and whispered[name]
+    return at ~= nil and clock() - at <= NOT_FOUND_WINDOW
+  end
+
   -- Queues ---------------------------------------------------------------------
 
   -- One message in flight per distribution. A queued message with the same key is replaced.
@@ -407,6 +450,11 @@ function Sync.New(env)
       return
     end
     local entry = table.remove(queue, 1)
+    while entry and dist == "WHISPER" and not S.CanWhisper(entry.target) do
+      S.counters.dropped = S.counters.dropped + 1
+      entry = table.remove(queue, 1)
+    end
+    if not entry then return end
     local text = Protocol.Encode(entry.envelope)
     if not text then
       S.counters.failed = S.counters.failed + 1
@@ -424,7 +472,10 @@ function Sync.New(env)
     if not didSend then entry.failed = true end
     if sent < total then return end
     S.inFlight[dist] = nil
-    if not entry.failed then
+    if entry.offline then
+      -- They left between chunks; the rest was withheld.
+      S.counters.dropped = S.counters.dropped + 1
+    elseif not entry.failed then
       S.counters.sent = S.counters.sent + 1
       S.lastSync = env.now()
     elseif env.isLocked() and not entry.retried then
