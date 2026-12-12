@@ -31,7 +31,7 @@ T.s = { zero=0,indexBase=1, pixel=1, half=.5, full=1, faint=.45, hover=.86, pres
  aboutLibY=76,aboutSupportY=96,aboutH=112,aboutVersionY=48,
  
  scaleMin=.65,scaleMax=1.35,scaleStep=.05,scaleDefault=1,sliderW=280,sliderH=20,
- toastW=300,toastH=72,toastX=-24,toastY=24,searchRows=7,
+ toastW=300,toastH=72,toastNoteLines=4,toastX=-24,toastY=24,searchRows=7,
  profLeft=240,profDetail=240,
  profNameLines=1,profMark=4,profMarkInset=8,profItemIcon=28,profItemInset=52,profDetailIcon=40,profDetailInset=64,profTitleLines=2,profMetaLines=2,profNameW=256,profMetaW=304,profCountW=72,profBarH=4,profBarRadius=2,
  profMainX=256,

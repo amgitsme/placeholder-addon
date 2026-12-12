@@ -91,7 +91,21 @@ function V.History(entries,ctx,gold)
  elseif state.category=="Items" then
   local items={};for _,e in ipairs(rows) do if e.gap or not e.copper then items[#items+1]=e end end;rows=items
  end
- return rows
+ -- Gaps with nothing listed between them read as one, covering both periods.
+ local shown={};for _,e in ipairs(rows) do
+  local last=shown[#shown]
+  if e.gap and last and last.gap then last.since=last.since and e.since and math.min(last.since,e.since)or nil
+  else shown[#shown+1]=e end
+ end
+ return shown
+end
+-- What a gap row says. Rows are listed by their latest possible time.
+function V.GapText(e,now)
+ local keeps=" The game keeps only its last "..L.LOG_CAPACITY.." lines per log."
+ if not e.since or e.since>=e.hi then return "Older entries were not seen." end
+ local from,to=ns.Model.Relative(e.since,now),ns.Model.Relative(e.hi,now)
+ if from==to then return "No scan for part of the time around "..to.."."..keeps end
+ return "No scan between "..from.." and "..to.."."..keeps
 end
 V.emptyText={
  sharing={"Sharing is off","Turn on Share bank scans in Settings, or wait for a guildmate to share a scan."},
@@ -340,7 +354,8 @@ function V.Feed(row,e)
   row.record=e;row:SetScript("OnClick",locationClick);return
  end
  if e.gap then
-  row.title.gameName=false;row.title:SetText("History may be missing here");row.meta:SetText("The server log rolled past captured history.");row.tip=row.title:GetText();return
+  local said=V.GapText(e,V.Context().now)
+  row.title.gameName=false;row.title:SetText("History gap");row.meta:SetText(said);row.tip=said;return
  end
  local kind=T.bankKind[e.kind] or T.bankKind.move
  row.icon:Show();row.icon:SetTexture(kind.icon);row.icon:SetVertexColor(unpack(T.color.paper));row.kindMark:SetText(kind.mark);row.kindMark:SetTextColor(unpack(T.color[kind.color]))
@@ -404,7 +419,7 @@ local function cycle(host,text,x,y,width,choices,set)
 end
 local function tableText(row,entry)
  local who=entry.who or "Unknown member"
- if entry.gap then return "History gap","Missing entries","",""end
+ if entry.gap then local said=V.GapText(entry,V.Context().now);row.tip=said;return "History gap",said,"",""end
  local kind=T.bankKind[entry.kind]or T.bankKind.move
  local item=entry.item and (V.Context().itemName(entry.item) or ("Item "..entry.item)) or "Gold"
  local size=entry.copper and V.Money(entry.copper) or tostring(entry.count or 0).." × "..item
@@ -449,6 +464,10 @@ function V.BankTable(host,view)
   end
   return values,row.tip,names,function()
    row.title,row.meta,row.time=row.cells[1],row.cells[2],row.cells[4] or row.cells[3]
+   if e.gap then
+    -- The sentence takes the columns a gap leaves empty.
+    row.meta:SetWidth(row:GetWidth()-S.rowPad*S.officerSecond-(row:GetWidth()-S.rowPad*S.officerSecond)*S.bankTableWeights[view][S.indexBase]-S.grid)
+   end
    if view=="History" then
     row.title:SetTextColor(unpack(T.Class(classOf(e.who))))
     local kind=T.bankKind[e.kind]

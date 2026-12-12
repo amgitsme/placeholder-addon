@@ -3,7 +3,7 @@ local addonName, ns = ...
 local CreateFrame=ns.Errors.CreateFrame
 local C_Timer=ns.Errors.Timer
 
-local ADDON_VERSION = "0.11.14"
+local ADDON_VERSION = "0.11.16"
 ns.VERSION = ADDON_VERSION
 local AceComm = LibStub("AceComm-3.0")
 

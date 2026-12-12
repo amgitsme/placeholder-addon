@@ -4,6 +4,18 @@ local C_Timer=ns.Errors.Timer
 local T,S,W=ns.Theme,ns.Theme.s,ns.Widgets
 local Toast={queue={},last=-math.huge,armed=false};ns.Toast=Toast
 local function actionToast(member)return member.pointsEvent or member.calendarEvent or member.craftEvent end
+-- Every toast wraps inside its window and grows to fit; the game ends text
+-- past the line limit with an ellipsis.
+local function layout(f)
+ local width=S.toastW-S.profDetailInset-S.pad
+ for _,text in ipairs({f.name,f.sub})do
+  text:ClearAllPoints();text:SetWidth(width);text:SetWordWrap(true);text:SetNonSpaceWrap(true)
+  -- A reused label still has the last toast's height.
+  text:SetHeight(S.zero)
+ end
+ f.name:SetMaxLines(S.profTitleLines);f.sub:SetMaxLines(S.toastNoteLines)
+ W.Rhythm(f,{f.name,f.sub},nil,f.icon,S.profDetailInset)
+end
 function Toast.Enqueue(member)
  if not actionToast(member) and not ns.DB.ui.toasts or W.Blocked() then return false end
  if #Toast.queue>=T.motion.toastQueue then return false end
@@ -39,16 +51,7 @@ function Toast.Pump()
  end or nil)
  f.name:SetText(member.name);f.sub:SetText(member.note or "is online · <placeholder>");f.name:SetTextColor(unpack(T.Class(member.class)))
  f.name.gameName=not actionToast(member)
- if actionToast(member) then
-  local width=S.toastW-S.profDetailInset-S.pad
-  f.name:SetWidth(width);f.sub:SetWidth(width);f.name:SetWordWrap(true);f.sub:SetWordWrap(true);f.name:SetNonSpaceWrap(true);f.sub:SetNonSpaceWrap(true)
-  W.Rhythm(f,{f.name,f.sub},nil,f.icon,S.profDetailInset)
- else
-  f:SetHeight(S.toastH);f.name:SetWordWrap(false);f.sub:SetWordWrap(false)
-  f.name:ClearAllPoints();f.name:SetPoint("TOPLEFT",f.icon,"TOPRIGHT",S.pad,S.zero)
-  f.sub:ClearAllPoints();f.sub:SetPoint("BOTTOMLEFT",f.icon,"BOTTOMRIGHT",S.pad,S.zero)
-  f.icon:ClearAllPoints();f.icon:SetPoint("LEFT",S.pad,S.zero)
- end
+ layout(f)
  local UI=ns.UI
  if UI and UI.pageHost then UI.OwnFrame(f,UI.pageHost)elseif UI then f.placeholderPage=nil;UI.owned[f]=nil end
  f:Show();if member.delivered then member.delivered()end;W.Animate(f,"page",S.zero,-T.motion.rise)
@@ -67,7 +70,7 @@ function Toast.UpdateNote(member,note)
   for i=#Toast.queue,1,-1 do if Toast.queue[i]==member then table.remove(Toast.queue,i) end end
  end
  if Toast.current==member and Toast.frame then
-  if note then Toast.frame.sub:SetText(note)
+  if note then Toast.frame.sub:SetText(note);layout(Toast.frame)
   else Toast.frame:Hide();if Toast.frame.phAnimation then Toast.frame.phAnimation:Stop() end;Toast.current=nil end
  end
 end

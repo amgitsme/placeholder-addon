@@ -9,6 +9,12 @@ L.FRAME_STEPS, L.FUTURE_TOLERANCE, L.QUERY_GAP = 128, 300, 2
 L.LOG_CAPACITY, L.MAX_TABS = 25, 8
 L.SLEEP_DELAY = 20
 L.SLEEP_TRIES = 6
+-- Matching rules the ledger rows are built under. Part of the print, so rows
+-- cached under older rules are rebuilt from the stored scans.
+L.RULES = 3
+-- logOrder is a row's position in its log plus SEGMENT for every history gap
+-- older than it, so rows after a gap sort as newer than rows before it.
+local SEGMENT = 1000000
 local kinds = { "deposit", "withdraw", "move", "repair", "withdrawForTab", "unlockTab", "buyTab", "depositSummary" }
 local kindID = {}; for i, k in ipairs(kinds) do kindID[k] = i end
 local alphabet = "0123456789abcdefghijklmnopqrstuv"
@@ -43,7 +49,21 @@ end
 local function fields(e)
   return enc(kindID[e.kind]) .. "," .. (e.who or "") .. "," .. enc(e.item or 0) .. "," .. enc(e.count or e.copper or 0) .. "," .. enc(e.tab or 0) .. "," .. enc(e.dest or 0)
 end
-local function same(a, b) return a.signature == b.signature end
+-- Everything but the name. The game returns no name until it has loaded that
+-- character, so a blank name matches any name; two different names never match.
+local function nameless(e)
+  -- The game reports one repair as "repair" in some reads and "withdraw" in others.
+  return enc(kindID[e.kind == "repair" and "withdraw" or e.kind]) .. "," .. enc(e.item or 0) .. "," .. enc(e.count or e.copper or 0) .. "," .. enc(e.tab or 0) .. "," .. enc(e.dest or 0)
+end
+-- Across the two kinds the member must be known and equal.
+local function same(a, b)
+  if a.kind ~= b.kind then return a.who ~= nil and a.who == b.who and nameless(a) == nameless(b) end
+  return (a.who == nil or b.who == nil or a.who == b.who) and nameless(a) == nameless(b)
+end
+-- A gap sits at the oldest row read after it: same time, listed just below it.
+local function lower(gap, row)
+  if gap and (row.hi < gap.hi or row.hi == gap.hi and row.lo < gap.lo) then gap.lo, gap.hi = row.lo, row.hi end
+end
 local function compatible(a, b) return same(a, b) and math.max(a.lo, b.lo) <= math.min(a.hi, b.hi) end
 local function clone(e)
   local c = {}
@@ -128,7 +148,7 @@ function L.New(env)
   local saved = env.db.ledger
   saved.serial = saved.serial or 0
   local queue, head, active = {}, 1, false
-  local waiters, indexes, logGaps = {}, {}, {}
+  local waiters, indexes, gapRows = {}, {}, {}
   local orderedRoot, latestScan, dirty, rebuilding, replay = nil, nil, false, false, nil
   C.replayCount = 0
   local tally = ns.Points.Tally(); C.tally = tally
@@ -157,7 +177,7 @@ function L.New(env)
       a = (a * 33 + ns.Points.Checksum(id .. "=" .. records[id])) % 16777213
       for i = 1, #mark do b = (b * 131 + mark:byte(i)) % 16777199 end
     end
-    printMemo, printCount, printStale = n .. ":" .. a .. ":" .. b .. ":" .. tostring(env.identityPrint or 0), n, false
+    printMemo, printCount, printStale = n .. ":" .. a .. ":" .. b .. ":" .. tostring(env.identityPrint or 0) .. ":r" .. L.RULES, n, false
     return printMemo
   end
   C.Print = currentPrint
@@ -269,7 +289,7 @@ function L.New(env)
     local candidates = {}
     -- Every positive-offset overlap includes the incoming first row. The index
     -- enumerates ALL possible matches, even far from the current tail.
-    local positions = signatures[rows[1].signature] or {}
+    local positions = signatures[nameless(rows[1])] or {}
     for i = #positions, 1, -1 do candidates[#candidates + 1] = positions[i]; step() end
     -- Also consider scans containing a prefix of the known sequence.
     if known[1] then
@@ -292,13 +312,25 @@ function L.New(env)
       end
       step()
     end
+    local front = known[1] and math.floor(known[1].logOrder / SEGMENT) or 0
+    local back = known[1] and math.floor(known[#known].logOrder / SEGMENT) or 0
     if not best then
       best = #known + 1
       if #known > 0 and #rows == L.LOG_CAPACITY then
         C.counters.gaps = C.counters.gaps + 1
-        local gap = { id = s.id .. "/gap", kind = "gap", tab = s.log, lo = s.at, hi = s.at, gap = true, logOrder = #known + 0.5 }
+        front = front + 1
+        -- Missing entries lie between the newest row already known and the
+        -- oldest row of this scan. Appended before the scan's rows, so the
+        -- list shows it below them when the times are equal.
+        local since
+        for _, e in ipairs(known) do since = math.max(since or e.hi, e.hi); step() end
+        local gap = { id = s.id .. "/gap", kind = "gap", tab = s.log, lo = rows[1].lo, hi = rows[1].hi, since = since, gap = true, logOrder = front * SEGMENT }
+        for _, row in ipairs(rows) do lower(gap, row) end
         C.entries[#C.entries + 1] = gap
-        logGaps[s.log] = logGaps[s.log] or {}; logGaps[s.log][#logGaps[s.log] + 1] = gap
+        gapRows[s.log .. ":" .. front] = gap
+        -- Rows are newest first: the unconnected newer block goes in front, so
+        -- the next scan can line up with it.
+        best = 1 - #rows
       end
     end
     -- Distinct consistent offsets, including shorter overlaps in identical runs,
@@ -308,14 +340,15 @@ function L.New(env)
       C.counters.ambiguous = C.counters.ambiguous + 1
       for i in pairs(involved) do known[i].ambiguous = true; step() end
     end
+    local added = 0
     if best < 1 then
       local prefix, oldCount = 1 - best, #known
-      for i = oldCount, 1, -1 do known[i + prefix] = known[i]; known[i].logOrder = i + prefix; step() end
-      for _, gap in ipairs(logGaps[s.log] or {}) do gap.logOrder = gap.logOrder + prefix; step() end
+      added = prefix
+      for i = oldCount, 1, -1 do local e = known[i]; known[i + prefix] = e; e.logOrder = e.logOrder + prefix; step() end
       for i = 1, prefix do known[i] = nil end
       signatures = {}; indexes[s.log] = signatures
       for i = prefix + 1, oldCount + prefix do
-        local signature = known[i].signature
+        local signature = nameless(known[i])
         signatures[signature] = signatures[signature] or {}; signatures[signature][#signatures[signature] + 1] = i; step()
       end
       best = 1
@@ -326,12 +359,17 @@ function L.New(env)
       if held then
         held.lo, held.hi = math.max(held.lo, row.lo), math.min(held.hi, row.hi)
         held.aliases[row.ref] = true
+        if held.who == nil and row.who then held.who = row.who; held.signature = fields(held) end
+        if held.kind == "withdraw" and row.kind == "repair" then held.kind = "repair"; held.signature = fields(held) end
         held.ambiguous = held.ambiguous or ambiguous
+        lower(gapRows[s.log .. ":" .. math.floor(held.logOrder / SEGMENT)], held)
       else
-        local e = clone(row); e.logOrder = pos; e.id = row.ref; e.aliases = { [row.ref] = true }; e.ambiguous = ambiguous
+        local e = clone(row); e.logOrder = pos + (pos <= added and front or back) * SEGMENT; e.id = row.ref; e.aliases = { [row.ref] = true }; e.ambiguous = ambiguous
         known[pos] = e; C.entries[#C.entries + 1] = e
-        signatures[e.signature] = signatures[e.signature] or {}
-        signatures[e.signature][#signatures[e.signature] + 1] = pos
+        lower(gapRows[s.log .. ":" .. math.floor(e.logOrder / SEGMENT)], e)
+        local signature = nameless(e)
+        signatures[signature] = signatures[signature] or {}
+        signatures[signature][#signatures[signature] + 1] = pos
       end
       step()
     end
@@ -361,7 +399,7 @@ function L.New(env)
     return root
   end
   replay = function()
-    C.entries, C.logs, C.ordered, indexes, logGaps = {}, {}, {}, {}, {}
+    C.entries, C.logs, C.ordered, indexes, gapRows = {}, {}, {}, {}, {}
     C.counters.ambiguous, C.counters.gaps = 0, 0
     local stack, node = {}, orderedRoot
     while node or #stack > 0 do
@@ -404,7 +442,7 @@ function L.New(env)
   reload = function()
     mode, cold, saved.cache = "full", nil, nil
     rawset(C, "entries", {})
-    C.logs, C.scans, C.ordered, indexes, logGaps, waiters = {}, {}, {}, {}, {}, {}
+    C.logs, C.scans, C.ordered, indexes, waiters, gapRows = {}, {}, {}, {}, {}, {}
     orderedRoot, latestScan, dirty = nil, nil, false
     C.counters.ambiguous, C.counters.gaps = 0, 0
     local rejected = C.counters.rejected
@@ -477,7 +515,7 @@ function L.New(env)
     end
     mode = "cold"
     rawset(C, "entries", nil)
-    C.logs, C.scans, C.ordered, indexes, logGaps, waiters = {}, {}, {}, {}, {}, {}
+    C.logs, C.scans, C.ordered, indexes, waiters, gapRows = {}, {}, {}, {}, {}, {}
     orderedRoot, latestScan = nil, nil
     tally.Add("parks", "a park", started)
   end
@@ -544,8 +582,11 @@ function L.New(env)
   local open, session, last, requested = false, 0, {}, nil
   bankOpen = function() return open end
   local function allowed() return open and (not env.isOpen or env.isOpen()) and env.shareOn() and env.inGuild() and saved.guild == env.guild() and not env.inCombat() and not env.isLocked() end
-  local function read(log)
+  local rereads = {}
+  local function read(log, again)
     if not allowed() then return end
+    -- A second read is already due; it will see whatever this one would.
+    if not again and rereads[log] == session then return end
     local n
     if log == 0 then n = env.moneyCount() else n = env.itemCount(log) end
     if not uint(n, L.LOG_CAPACITY) or n == 0 then return end
@@ -565,11 +606,32 @@ function L.New(env)
       if not kindID[e.kind] or (e.who ~= nil and not validName(e.who)) or not a or not uint(e.item, 10000000) or not uint(e.count or e.copper, 1000000000000) or not uint(e.tab, L.MAX_TABS) or not uint(e.dest, L.MAX_TABS) or (e.kind == "move" and (e.tab == 0 or e.dest == 0)) then C.counters.rejected = C.counters.rejected + 1; return end
       e.signature = fields(e); rows[#rows + 1] = e; ages[#ages + 1] = { a, b }
     end
+    if not again then
+      for _, e in ipairs(rows) do
+        if e.who == nil then
+          local token = session
+          rereads[log] = token
+          env.after(L.QUERY_GAP, function()
+            if session == token then rereads[log] = nil; read(log, true) end
+          end)
+          return
+        end
+      end
+    end
+    for i, e in ipairs(rows) do
+      e.lo, e.hi = env.now() - ages[i][2] * 3600.0, env.now() - ages[i][1] * 3600.0
+    end
     local previous, keep = last[log], 0
     if previous then
       for k = math.min(#previous.rows, #rows), 1, -1 do
         local ok = true
-        for i = 1, k do if not same(previous.rows[#previous.rows - k + i], rows[i]) then ok = false; break end end
+        for i = 1, k do
+          local old = previous.rows[#previous.rows - k + i]
+          -- A kept row is read back from the base, so a base row without a name
+          -- cannot stand in for a sighting that now has one.
+          if not compatible(old, rows[i]) or (old.who == nil and rows[i].who ~= nil)
+            or (old.kind == "withdraw" and rows[i].kind == "repair") then ok = false; break end
+        end
         if ok then keep = k; break end
       end
     end
@@ -577,17 +639,15 @@ function L.New(env)
     if unchanged then
       for i, e in ipairs(rows) do
         local old = previous.rows[i]
-        local lo, hi = env.now() - ages[i][2] * 3600.0, env.now() - ages[i][1] * 3600.0
-        if not old.lo or lo > old.lo or hi < old.hi then unchanged = false; break end
+        if not old.lo or e.lo > old.lo or e.hi < old.hi then unchanged = false; break end
       end
       if unchanged then return end
     end
-    for i, e in ipairs(rows) do
-      e.lo, e.hi = env.now() - ages[i][2] * 3600.0, env.now() - ages[i][1] * 3600.0
-      if previous and i <= keep then
-        local old = previous.rows[#previous.rows - keep + i]
-        if old.lo then e.lo, e.hi = math.max(e.lo, old.lo), math.min(e.hi, old.hi) end
-      end
+    for i = 1, keep do
+      local e, old = rows[i], previous.rows[#previous.rows - keep + i]
+      e.lo, e.hi = math.max(e.lo, old.lo), math.min(e.hi, old.hi)
+      if e.who == nil and old.who then e.who = old.who; e.signature = fields(e) end
+      if old.kind == "repair" then e.kind = "repair"; e.signature = fields(e) end
     end
     local fresh = {}; for i = keep + 1, #rows do fresh[#fresh + 1] = rows[i] end
     local s = { log = log, at = env.now(), base = keep > 0 and previous.id or nil, keep = keep, new = fresh, ages = ages }
